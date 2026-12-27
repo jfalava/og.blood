@@ -25,6 +25,8 @@ const files = process.argv[3]
       "kulim-park/400Regular/KulimPark_400Regular",
       "kulim-park/400Regular_Italic/KulimPark_400Regular_Italic",
       "goldman/700Bold/Goldman_700Bold",
+      // Many of its glyphs start elsewhere than their outline says, some of them where one of their parts does.
+      "della-respira/400Regular/DellaRespira_400Regular",
     ].map((name) => require.resolve(`@expo-google-fonts/${name}.ttf`));
 
 const room = 1 << 16;

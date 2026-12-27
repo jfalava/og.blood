@@ -175,10 +175,21 @@ priv fn advance_of(font: Font, glyph: u32) -> i32 {
     u16_at(font.bytes, font.hmtx + 4 * (if glyph.to_u64() < last { glyph.to_u64() } else { last })).to_i32()
 }
 
+/// How far right of its start a glyph has to begin, which its outline may not agree with.
+priv fn side_of(font: Font, glyph: u64) -> i32 {
+    i16_at(font.bytes, if glyph < font.advances { font.hmtx + glyph * 4 + 2 } else { font.hmtx + (font.advances + glyph) * 2 })
+}
+
 /// The outline of a glyph. Every contour starts with a move and ends where it started.
 pub fn Font.outline(font: Font, glyph: u32) -> Vec<Segment> {
     let out: Vec<Segment> = []
-    add_outline(font, glyph, Place {}, 0, mut out)
+    let left = add_outline(font, glyph, Place {}, 0, mut out)
+    if left != 0.0 {
+        for segment in mut out {
+            segment.x -= left
+            segment.cx -= left
+        }
+    }
     out
 }
 
@@ -206,17 +217,19 @@ priv fn Place.around(place: Place, inner: Place) -> Place {
     }
 }
 
-priv fn add_outline(font: Font, glyph: u32, place: Place, depth: u32, mut out: Vec<Segment>) {
+/// Returns where the glyph starts, in the coordinates of its outline.
+priv fn add_outline(font: Font, glyph: u32, place: Place, depth: u32, mut out: Vec<Segment>) -> f32 {
     let b: [u8] = font.bytes
     let g = glyph.to_u64()
     let (start, end) = if font.long_loca { (u32_at(b, font.loca + g * 4), u32_at(b, font.loca + g * 4 + 4)) }
         else { (u16_at(b, font.loca + g * 2) * 2, u16_at(b, font.loca + g * 2 + 2) * 2) }
-    if start == end { return }
+    if start == end { return -side_of(font, g).to_f32() }
     let at = font.glyf + start
     let contours = i16_at(b, at)
+    let left = (i16_at(b, at + 2) - side_of(font, g)).to_f32()
     if contours < 0 {
         // Accented letters are made of others, and some fonts mirror a letter or a bracket for another one.
-        if depth > 8 { return }
+        if depth > 8 { return left }
         let p = at + 10
         loop {
             let flags = u16_at(b, p)
@@ -239,8 +252,10 @@ priv fn add_outline(font: Font, glyph: u32, place: Place, depth: u32, mut out: V
                 inner.yy = scale_at(b, p + 6)
                 p += 8
             }
-            add_outline(font, part, place.around(inner), depth + 1, mut out)
-            if flags & 32 == 0 { return }
+            let part_left = add_outline(font, part, place.around(inner), depth + 1, mut out)
+            // An accented letter can start where its letter does.
+            if flags & 512 != 0 { left = part_left }
+            if flags & 32 == 0 { return left }
         }
     }
     let count = u16_at(b, at + 8 + contours.to_u64() * 2) + 1
@@ -271,6 +286,7 @@ priv fn add_outline(font: Font, glyph: u32, place: Place, depth: u32, mut out: V
         first = end
     }
     if place.xx * place.yy < place.xy * place.yx { for i in from..out.len() { out[i].mirrored = true } }
+    left
 }
 
 /// A number with 14 bits after the point.

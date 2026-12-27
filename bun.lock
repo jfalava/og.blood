@@ -7,6 +7,7 @@
       "devDependencies": {
         "@cloudflare/oxlint-config": "0.3.0",
         "@effect/tsgo": "0.79.0",
+        "@expo-google-fonts/della-respira": "0.4.1",
         "@expo-google-fonts/dotgothic16": "0.4.2",
         "@expo-google-fonts/goldman": "0.4.2",
         "@expo-google-fonts/kulim-park": "0.4.1",
@@ -121,6 +122,8 @@
     "@esbuild/win32-ia32": ["@esbuild/win32-ia32@0.28.2", "", { "os": "win32", "cpu": "ia32" }, "sha512-YmJbfTlvU7Sdn9BB+4PRES4oB6pxgS37MAONj+hBr/cpXS1aBPKXxNnDbu+QCWPj0o9dgyxeq79g6c5P8KeuYA=="],
 
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.28.2", "", { "os": "win32", "cpu": "x64" }, "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=="],
+
+    "@expo-google-fonts/della-respira": ["@expo-google-fonts/della-respira@0.4.1", "", {}, "sha512-OBj1ie2zeBtaQg32pkS8bkJDEFiW10CkduYx+ocT8m2uWNgOlkqqnP7/JdCGyrs8lf05GXCLWOSE2/gDZe0WVQ=="],
 
     "@expo-google-fonts/dotgothic16": ["@expo-google-fonts/dotgothic16@0.4.2", "", {}, "sha512-9/BjSRyB89Gk+mYxpJpIAyOGU3Vlae7mq7GjsIPdAhay3Y13Zwcz4/yf7/LM6UDT151PB2sZKsbsasWQoVpsUA=="],
 

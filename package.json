@@ -20,6 +20,7 @@
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.3.0",
     "@effect/tsgo": "0.79.0",
+    "@expo-google-fonts/della-respira": "0.4.1",
     "@expo-google-fonts/dotgothic16": "0.4.2",
     "@expo-google-fonts/goldman": "0.4.2",
     "@expo-google-fonts/kulim-park": "0.4.1",
