@@ -6,12 +6,18 @@ priv const MOST_WHOLE: u64 = 9_000_000
 /// JPEG files can be read at a part of their size.
 priv const MOST_JPEG: u64 = 25_000_000
 
+/// Adding this to a small number leaves it rounded in the low bits.
+priv const ROUNDER: f32 = 12582912.0
+
 /// Puts the pixels of a picture in `out` as RGBA, `wide` by `tall`. It fills all of that and loses what is too much on two sides, or with
-/// `whole` as 1, all of it shows and two sides may stay clear. Returns 0, or 1 for a format that it can't read, 2 for a damaged file and
-/// 3 for too many pixels.
+/// `whole` as 1, all of it shows and two sides may stay clear. `blur` is a standard deviation in px, and `rows` how many cells high what
+/// shows of the picture gets, and either is 0 for none. Returns 0, or 1 for a format that it can't read, 2 for a damaged file and 3 for too many pixels.
 @export("og_read")
-pub fn c_read(file: [u8], wide: u32, tall: u32, whole: u32, mut out: [u8]) -> u32 {
-    let pixels = try { fit_picture(file, wide.to_u64(), tall.to_u64(), whole == 1)? } catch {
+pub fn c_read(file: [u8], wide: u32, tall: u32, whole: u32, blur: f32, rows: u32, mut out: [u8]) -> u32 {
+    let (w, h) = (wide.to_u64(), tall.to_u64())
+    let pixels = try {
+        fit_picture(file, w, h, whole == 1, blur, rows.to_u64())?
+    } catch {
         image.Error.Unsupported => return 1
         image.Error.Malformed => return 2
         image.Error.PixelLimit { .. } => return 3
@@ -20,7 +26,80 @@ pub fn c_read(file: [u8], wide: u32, tall: u32, whole: u32, mut out: [u8]) -> u3
     0
 }
 
-priv fn fit_picture(file: [u8], wide: u64, tall: u64, whole: bool) -> Vec<u8> fails { image.Error } {
+/// Each pixel of `small` as a cell, which together are `wide` by `tall`.
+priv fn pixelated(small: view image.Image, wide: u64, tall: u64) -> Vec<u8> {
+    let (columns, rows) = (small.w.to_u64(), small.h.to_u64())
+    let out = Vec.with_capacity<u8>(wide * tall * 4)
+    for y in 0..tall {
+        let row = (y * 2 + 1) * rows / (tall * 2) * columns
+        for x in 0..wide {
+            let from = (row + (x * 2 + 1) * columns / (wide * 2)) * 4
+            out.push_bytes(small.pixels[from..from + 4])
+        }
+    }
+    out
+}
+
+/// `small` at `wide` by `tall` behind a blur. Past its sides it goes on mirrored, so these don't fade.
+priv fn blurred(small: view image.Image, wide: u64, tall: u64, blur: f32) -> Vec<u8> {
+    let (w, h) = (small.w.to_u64(), small.h.to_u64())
+    // Colors count as much as they cover.
+    let values = Vec.with_capacity<f32>(w * h * 4)
+    for i in 0..w * h {
+        let cover = small.pixels[i * 4 + 3].to_f32()
+        for q in 0..3 { values.push(small.pixels[i * 4 + q].to_f32() * cover / 255.0f32) }
+        values.push(cover)
+    }
+    let bells: Vec<Vec<(u64, f32)>> = []
+    for x in 0..wide { bells.push(bell(x, wide, w, blur)) }
+    let out = Vec.filled<u8>(wide * tall * 4, 0)
+    let row = Vec.filled<f32>(w * 4, 0.0)
+    let rounded = [0.0f32; 4]
+    for y in 0..tall {
+        // Down first, while rows are short.
+        for x in 0..w { std.simd.f32x4.store_slice(std.simd.f32x4.splat(0.0), mut row, x * 4) }
+        for (from, share) in bell(y, tall, h, blur) {
+            let weight = std.simd.f32x4.splat(share)
+            for x in 0..w { std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(row, x * 4) + std.simd.f32x4.load_slice(values, (from * w + x) * 4) * weight, mut row, x * 4) }
+        }
+        for x in 0..wide {
+            let sum = std.simd.f32x4.splat(0.0)
+            for (from, share) in bells[x] { sum = sum + std.simd.f32x4.load_slice(row, from * 4) * std.simd.f32x4.splat(share) }
+            let cover = sum.to_array()[3]
+            let back = if cover > 0.0 { 255.0f32 / cover } else { 0.0 }
+            std.simd.f32x4.store_slice(sum * std.simd.f32x4.from_array([back, back, back, 1.0]) + std.simd.f32x4.splat(ROUNDER), mut rounded, 0)
+            let at = (y * wide + x) * 4
+            for q in 0..4 { out[at + q] = (std.f32.to_bits(rounded[q]) & 255).to_u8() }
+        }
+    }
+    out
+}
+
+/// How many pixels are enough for a side of a picture with a blur, which leaves nothing of what a picture with fewer lacks.
+priv fn reduced(size: u64, blur: f32) -> u64 { std.num.min((size.to_f32() * 2.0f32 / blur).to_u64() + 1, size) }
+
+/// Which pixels of a side of `from` a pixel of the same side with `to` gets how much of. All of it is 1. Past its ends the side goes on
+/// mirrored, over and over: a smaller picture that goes on like that is what the full one would become, which isn't so when only the last
+/// pixel goes on.
+priv fn bell(at: u64, to: u64, from: u64, blur: f32) -> Vec<(u64, f32)> {
+    let step = to.to_f32() / from.to_f32()
+    let middle = (at.to_f32() + 0.5f32) / step - 0.5f32
+    let wide = blur / step
+    let twice = from.to_i64() * 2
+    let out: Vec<(u64, f32)> = []
+    let sum: f32 = 0.0
+    for i in std.f32.floor(middle - wide * 3.0f32).to_i64()..std.f32.ceil(middle + wide * 3.0f32).to_i64() + 1 {
+        let far = (i.to_f32() - middle) / wide
+        let weight = std.f32.exp(-0.5f32 * far * far)
+        let turn = (i % twice + twice) % twice
+        out.push((std.num.min(turn, twice - 1 - turn).to_u64(), weight))
+        sum += weight
+    }
+    for i in 0..out.len() { out[i].1 = out[i].1 / sum }
+    out
+}
+
+priv fn fit_picture(file: [u8], wide: u64, tall: u64, whole: bool, blur: f32, rows: u64) -> Vec<u8> fails { image.Error } {
     // Some writers split a PNG file into chunks of 8 KB, so large ones have thousands.
     let caps = image.Caps { max_pixels: MOST_JPEG, max_chunks: 65_536 }
     let header = image.inspect(file, caps)?
@@ -29,7 +108,14 @@ priv fn fit_picture(file: [u8], wide: u64, tall: u64, whole: bool) -> Vec<u8> fa
     let turned = orientation(file)
     // The place as the file sees it, which may lie on its side.
     let (w, h) = if turned >= 5 { (tall, wide) } else { (wide, tall) }
-    let (from, to) = fitted(header.w.to_u64(), header.h.to_u64(), w, h, whole)
+    let (from, shown) = fitted(header.w.to_u64(), header.h.to_u64(), w, h, whole)
+    let (sw, sh) = if turned >= 5 { (shown.1, shown.0) } else { shown }
+    // The size to read it at, first upright and then as the file sees it.
+    let size = if rows > 0 {
+        let high = std.num.min(rows, sh)
+        (share(sw, high, sh), high)
+    } else if blur > 0.0 { (reduced(sw, blur), reduced(sh, blur)) } else { (sw, sh) }
+    let to = if turned >= 5 { (size.1, size.0) } else { size }
     // In eighths. An eighth or a quarter of a JPEG file is faster to read and takes less memory. A half only takes less memory.
     let scale: u64 = 8
     let picture = if header.format is .Jpeg {
@@ -38,16 +124,16 @@ priv fn fit_picture(file: [u8], wide: u64, tall: u64, whole: bool) -> Vec<u8> fa
         image.jpeg_decode_with(file, caps, image.JpegOptions { scale: scale.to_u32() })?
     } else { image.decode(file, caps)? }
     // Reduced sizes are rounded up, so the last row or column can be mostly filling.
-    let shown = (share(from.0, scale, 8), share(from.1, scale, 8))
-    if shown.0 < picture.w.to_u64() || shown.1 < picture.h.to_u64() { picture = middle(picture, shown.0, shown.1) }
+    let part = (share(from.0, scale, 8), share(from.1, scale, 8))
+    if part.0 < picture.w.to_u64() || part.1 < picture.h.to_u64() { picture = middle(picture, part.0, part.1) }
     let sized = upright(image.resize(picture, to.0.to_u32(), to.1.to_u32())?, turned)
-    let (sw, sh) = (sized.w.to_u64(), sized.h.to_u64())
-    if sw == wide && sh == tall { return sized.pixels }
+    let pixels = if rows > 0 { pixelated(sized, sw, sh) } else if blur > 0.0 { blurred(sized, sw, sh, blur) } else { sized.pixels }
+    if sw == wide && sh == tall { return pixels }
     let out = Vec.filled<u8>(wide * tall * 4, 0)
     let (left, top) = ((wide - sw) / 2, (tall - sh) / 2)
     for y in 0..sh {
         let at = ((top + y) * wide + left) * 4
-        let _ = std.slice.copy_from<u8>(mut out[at..at + sw * 4], sized.pixels[y * sw * 4..(y + 1) * sw * 4])
+        let _ = std.slice.copy_from<u8>(mut out[at..at + sw * 4], pixels[y * sw * 4..(y + 1) * sw * 4])
     }
     out
 }

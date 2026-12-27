@@ -14,6 +14,8 @@ interface Block {
   readonly shows: number[];
   grain: number[];
   means: number[];
+  /** What the overlay does there, if it shows: its colors times how much it hides, and that, from 0 to 255. */
+  readonly cover?: { colors: number[][]; hides: number[] };
 }
 
 /** A Huffman table: how many codes there are of each length, and the symbols by length. */
@@ -243,11 +245,13 @@ const readBlocks = ({
   height,
   black,
   white,
+  overlay,
 }: {
   width: number;
   height: number;
   black: Uint8Array;
   white: Uint8Array;
+  overlay?: Uint8Array | undefined;
 }) => {
   const blocks: Block[] = [];
   for (let by = 0; by < Math.ceil(height / 8); by++) {
@@ -269,13 +273,33 @@ const readBlocks = ({
       const colors = YCC.map((value) =>
         read((i) => Math.round(value(nth(black, i), nth(black, i + 1), nth(black, i + 2)))),
       );
+      const hides = overlay ? read((i) => nth(overlay, i + 3)) : [];
+      const cover = overlay &&
+        hides.some((value) => value > 0) && {
+          hides,
+          colors: YCC.map((value, q) =>
+            read((i) =>
+              Math.min(
+                Math.round(
+                  (value(nth(overlay, i), nth(overlay, i + 1), nth(overlay, i + 2)) *
+                    nth(overlay, i + 3)) /
+                    255,
+                ),
+                // Chroma has a sign.
+                q ? 127 : 255,
+              ),
+            ),
+          ),
+        };
+      const base = { bx, by, colors, shows, grain: [], means: [], ...(cover && { cover }) };
       if (shows.every((value) => value === 0)) {
-        blocks.push({ kind: STILL, bx, by, colors, shows, grain: [], means: [] });
+        blocks.push({ kind: STILL, ...base });
         continue;
       }
-      const found: Block = { kind: MIXED, bx, by, colors, shows, grain: [], means: [] };
+      const found: Block = { kind: MIXED, ...base };
       blocks.push(found);
       if (
+        cover ||
         colors
           .slice(1)
           .flat()
@@ -340,7 +364,7 @@ const bakeArt = (
     bits.write(...lookUp(codes[table], symbol));
     bits.write(value < 0 ? value + (1 << size) - 1 : value, size);
   };
-  still.forEach(({ bx, by, colors }, n) => {
+  still.forEach(({ bx, by, colors, cover }, n) => {
     const values = colors.map((color, q) =>
       q ? color.map((value) => Math.min(value, 127)) : color.map((value) => value - 128),
     );
@@ -355,7 +379,16 @@ const bakeArt = (
     // The first coefficient is relative to the block before, or to 0 where that isn't a still one in the same row.
     const last = still[n - 1];
     const before = bx > 0 && last?.by === by && last.bx === bx - 1;
-    values.forEach((component, q) => {
+    values.forEach((plain, q) => {
+      // Finished blocks have the overlay on them, and the pixels don't, as pictures go in between.
+      const component = cover
+        ? plain.map(
+            (value, i) =>
+              (value + (q ? 0 : 128)) * (1 - nth(cover.hides, i) / 255) +
+              nth(nth(cover.colors, q), i) -
+              (q ? 0 : 128),
+          )
+        : plain;
       const table = q ? 2 : 0;
       const coefficients = quantize(dct(component), q ? 1 : 0).map(Math.round);
       const level = nth(coefficients, 0);
@@ -383,13 +416,25 @@ const bakeArt = (
   });
   starts[still.length * 3] = bits.length();
 
+  // The overlay, once for all blocks where it looks the same.
+  const covers = new Map<string, number>();
+  const covered = blocks.map(({ cover }) => {
+    if (!cover) {
+      return 0;
+    }
+    const look = [...cover.colors, cover.hides].join();
+    const place = covers.get(look) ?? covers.size + 1;
+    covers.set(look, place);
+    return place;
+  });
+
   // The others: a pixel is `add` plus the mesh times `show` / 255.
   const shown = [...smooth, ...mixed];
   const next = [0, 0, 0];
-  return pack("og.blood art 2\n", 4, [
+  return pack("og.blood art 3\n", 4, [
     Uint8Array.from(quant.flat()),
     ...tables.map(({ amounts, symbols }) => Uint8Array.from([...amounts, ...symbols])),
-    Uint32Array.of(width, height, smooth.length),
+    Uint32Array.of(width, height, smooth.length, covers.size),
     Uint32Array.from(blocks, ({ kind }) => {
       const place = nth(next, kind);
       next[kind] = place + 1;
@@ -412,6 +457,8 @@ const bakeArt = (
     ),
     Int16Array.from(smooth.flatMap(({ grain }) => grain)),
     Float32Array.from(smooth.flatMap(({ means }) => means)),
+    Uint32Array.from(covered),
+    Uint8Array.from([...covers.keys()].flatMap((look) => look.split(",").map(Number))),
   ]);
 };
 
@@ -556,7 +603,7 @@ const sideNumbers = (at: Side | undefined, order: string[]) =>
 /** A picture, in the order card/template.blood reads it. */
 const pictureNumbers = (
   name: string,
-  { left = 0, top, bottom, width, height, radius = 0 }: Picture,
+  { left = 0, top, bottom, width, height, radius = 0, blur, pixelate }: Picture,
   order: string[],
 ) => {
   const fail = (problem: string) => {
@@ -572,6 +619,19 @@ const pictureNumbers = (
   }
   if (!(radius >= 0)) {
     fail("needs a radius of 0 px or more");
+  }
+  // Without this, a picture that was meant to be hidden would be sharp.
+  if (blur !== undefined && !(blur >= 1 && blur < Infinity)) {
+    fail("needs a blur of 1 px or more");
+  }
+  if (
+    pixelate !== undefined &&
+    !(Number.isInteger(pixelate) && pixelate > 0 && pixelate < height)
+  ) {
+    fail("needs a whole number of cells to pixelate it to, smaller than its height in px");
+  }
+  if (blur !== undefined && pixelate !== undefined) {
+    fail("can have a blur or be pixelated, not both");
   }
   return [
     1,
@@ -730,6 +790,10 @@ export interface Picture {
    * shows all of it, with the card on two sides of it.
    */
   fit?: "cover" | "contain";
+  /** The standard deviation of a blur in px, as in CSS. The sides of the picture stay as strong as the rest. */
+  blur?: number;
+  /** Shows the picture as large cells of one color each, so many of them high. They are as close to squares as whole ones can be. */
+  pixelate?: number;
 }
 
 /** Circles in random places, which depend on a card's seed, behind a blur. Sizes are in px. */
@@ -761,6 +825,11 @@ export interface Template {
    */
   art: Uint8Array | { black: Uint8Array; white: Uint8Array };
   mesh?: Mesh;
+  /**
+   * What goes over the pictures and under the texts, the same on every card, as RGBA pixels of the whole card. Colors are as they are in PNG
+   * files: not multiplied by their opacity.
+   */
+  overlay?: Uint8Array;
   /** TrueType fonts by a name of your own. */
   fonts: Record<string, Uint8Array>;
   /**
@@ -780,6 +849,7 @@ export const bake = ({
   height,
   art,
   mesh,
+  overlay,
   fonts,
   cardFonts = [],
   texts,
@@ -795,6 +865,9 @@ export const bake = ({
     if (pixels.length !== width * height * 4) {
       throw new Error(`og: the art has to be ${width} by ${height} RGBA pixels`);
     }
+  }
+  if (overlay && overlay.length !== width * height * 4) {
+    throw new Error(`og: the overlay has to be ${width} by ${height} RGBA pixels`);
   }
   for (const name in texts) {
     if (Object.hasOwn(pictures, name)) {
@@ -818,7 +891,7 @@ export const bake = ({
   if (colors.filter((color, i) => color !== colors[i - 1]).length > 31) {
     throw new Error("og: the texts change their color more than 31 times");
   }
-  const blocks = readBlocks({ width, height, black, white });
+  const blocks = readBlocks({ width, height, black, white, overlay });
   const under = Object.keys(pictures).map((name) => order.indexOf(name));
   const values = Float64Array.from([
     ...meshNumbers(mesh, blocks),
@@ -843,13 +916,23 @@ export const bake = ({
     if (!picture) {
       return { name };
     }
-    const { width, height, fit } = picture;
-    return { name, picture: { width, height, whole: share(["cover", "contain"], fit) * 2 } };
+    const { width, height, fit, blur, pixelate } = picture;
+    const whole = share(["cover", "contain"], fit) * 2;
+    return {
+      name,
+      picture: {
+        width,
+        height,
+        whole,
+        ...(blur && { blur }),
+        ...(pixelate && { rows: pixelate }),
+      },
+    };
   });
   const contents: Contents = { items, fonts: cardFonts };
   const make = (counts: number[][]) =>
     new Uint8Array(
-      pack("og.blood card 3\n", 8, [
+      pack("og.blood card 4\n", 8, [
         bakeArt({ width, height }, blocks, counts),
         values,
         new TextEncoder().encode(JSON.stringify(contents)),

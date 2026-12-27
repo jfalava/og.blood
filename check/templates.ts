@@ -1,5 +1,5 @@
 // The templates that every check uses, with their cards. Between them they have each kind of block, side and alignment, sizes that are and
-// aren't whole blocks, a mesh in one part, everywhere and nowhere, and pictures. `satori` is the same layout for Satori, written by hand.
+// aren't whole blocks, a mesh in one part, everywhere and nowhere, pictures, and an overlay. `satori` is the same layout for Satori, written by hand.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { Resvg } from "@resvg/resvg-js";
@@ -377,6 +377,53 @@ const article: Template = {
     address: { font: ["bold", "ja"], size: 20, color: "#8a8f94", left: 64, bottom: 600 },
   },
 };
+/** RGBA pixels whose colors aren't multiplied by their opacity, which is how Resvg has them. */
+const straight = (source: string) =>
+  sharp(new Resvg(source, { font: { loadSystemFonts: false } }).render().asPng())
+    .ensureAlpha()
+    .raw()
+    .toBuffer();
+// The overlay gives a photo a wavy side and a shade, and reaches over the mesh, still art, and pictures that aren't there on every card.
+const gallery: Template = {
+  width: 1200,
+  height: 630,
+  art: art(
+    1200,
+    630,
+    (mesh) =>
+      `<rect width="1200" height="630" fill="#fdfcf9"/><rect x="690" width="510" height="630" fill="#1c1c1c"/><rect x="40" y="470" width="600" height="120" fill="${mesh}"/>`,
+  ),
+  mesh: {
+    x: 40,
+    y: 470,
+    width: 600,
+    height: 120,
+    background: "#234a3f",
+    colors: ["#d98e5f", "#4f8f7b"],
+    circles: 6,
+    radius: [50, 60],
+    opacity: [0.5, 0.4],
+    blur: 24,
+  },
+  overlay: await straight(
+    svg(
+      1200,
+      630,
+      `<linearGradient id="shade" x2="0" y2="1"><stop offset="0.55" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.62"/></linearGradient><rect x="690" width="510" height="630" fill="url(#shade)"/><path d="M680 0H704${"q-22 15 0 30t0 30".repeat(11)}H680Z" fill="#fdfcf9"/><circle cx="1130" cy="70" r="34" fill="#2040ff" opacity="0.8"/><rect x="33" y="443" width="190" height="99" fill="#c2412d" opacity="0.5"/>`,
+    ),
+  ),
+  fonts,
+  texts: {
+    title: { font: "serif", size: 64, color: "#171717", lines: 2, left: 64, top: 60, width: 580 },
+    date: { font: "bold", size: 22, color: "#ffffff", left: 770, bottom: 590 },
+  },
+  pictures: {
+    // Past the right side. At this size sharp doesn't have to round where it cuts.
+    photo: { left: 690, top: 0, width: 532, height: 630 },
+    hidden: { left: 64, top: 250, width: 270, height: 180, blur: 24 },
+    cells: { left: 350, top: 250, width: 290, height: 180, pixelate: 11 },
+  },
+};
 const drawing = (width: number, height: number, content: string) =>
   sharp(new Resvg(svg(width, height, content)).render().asPng());
 const [scene, face, sign] = [
@@ -638,6 +685,22 @@ export const templates: Case[] = [
           text(article, card, "summary"),
         ]),
         box({ position: "absolute", left: 64, bottom: 30 }, [text(article, card, "address")]),
+      ]),
+  },
+  {
+    name: "gallery",
+    template: gallery,
+    cards: many(6, [], (i) => ({
+      ...(i % 3 < 2 && { photo: nth(pictures, i % 2)["photo"] ?? "" }),
+      ...(i % 2 === 0 && { hidden: nth(pictures, i % 3)["avatar"] ?? "" }),
+      ...(i % 4 < 3 && { cells: nth(pictures, 1 - (i % 2))["photo"] ?? "" }),
+      title: sentence(1 + i * 2),
+      date: i % 3 ? "Dec 27, 2026" : "",
+    })),
+    satori: (card) =>
+      box({ width: 1200, height: 630, position: "relative" }, [
+        box({ position: "absolute", left: 64, top: 60 }, [text(gallery, card, "title")]),
+        box({ position: "absolute", left: 770, bottom: 40 }, [text(gallery, card, "date")]),
       ]),
   },
 ];

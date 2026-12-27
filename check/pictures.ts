@@ -222,6 +222,91 @@ const off = Math.max(
 );
 report(off <= 1, `Enlarged: ${off.toFixed(2)} levels off at most`);
 
+// Blurs, next to the same picture blurred pixel by pixel, which goes on mirrored past its sides. Blood's `resize`
+// makes shapes on a clear background cover a little more, as it can't go below nothing next to them.
+const [wide, tall] = [150, 110];
+const plainly = (file: Uint8Array) => read("blur", file, { width: wide, height: tall, whole: 0 });
+const mirrored = (at: number, size: number) => {
+  const turn = ((at % (size * 2)) + size * 2) % (size * 2);
+  return Math.min(turn, size * 2 - 1 - turn);
+};
+const slowBlur = (pixels: Uint8Array, blur: number) => {
+  // Colors count as much as they cover.
+  let values = Array.from(pixels, (value, i) =>
+    i % 4 === 3 ? value : (value * nth(pixels, i | 3)) / 255,
+  );
+  const reach = Math.ceil(blur * 4);
+  const weights = Array.from({ length: reach * 2 + 1 }, (_, i) =>
+    Math.exp(-0.5 * ((i - reach) / blur) ** 2),
+  );
+  const sum = weights.reduce((all, weight) => all + weight, 0);
+  for (const [stepX, stepY] of [
+    [1, 0],
+    [0, 1],
+  ] satisfies [number, number][]) {
+    values = values.map((_, i) => {
+      const [x, y] = [(i >> 2) % wide, Math.floor((i >> 2) / wide)];
+      return weights.reduce((all, weight, k) => {
+        const fromX = mirrored(x + (k - reach) * stepX, wide);
+        const fromY = mirrored(y + (k - reach) * stepY, tall);
+        return all + (nth(values, (fromY * wide + fromX) * 4 + (i & 3)) * weight) / sum;
+      }, 0);
+    });
+  }
+  return Uint8Array.from(values, (value, i) =>
+    Math.round(i % 4 === 3 ? value : Math.min(255, (value * 255) / (nth(values, i | 3) || 1))),
+  );
+};
+for (const [label, file, limit] of [
+  ["a photo", opaque, 0.5],
+  ["a picture with transparency", transparent, 2.5],
+] satisfies [string, Buffer, number][]) {
+  for (const blur of [1, 3, 12, 40]) {
+    const [average, most] = compare(
+      read("blur", file, { width: wide, height: tall, whole: 0, blur }),
+      slowBlur(plainly(file), blur),
+    );
+    report(
+      average <= limit && most <= 6,
+      `A blur of ${blur} px on ${label}: ${average.toFixed(2)} of 255 off on average, ${most.toFixed(0)} at most`,
+    );
+  }
+}
+
+// Cells, next to sharp's picture of that many pixels. sharp cuts to whole pixels of the result, which here are large, so it cuts first.
+const shows = { left: 47, top: 0, width: 545, height: 400 };
+for (const [rows, columns] of [
+  [21, 29],
+  [1, 1],
+  [110, 150],
+] satisfies [number, number][]) {
+  const ours = read("cells", opaque, { width: wide, height: tall, whole: 0, rows });
+  const cells = await sharp(await sharp(opaque).ensureAlpha().extract(shows).png().toBuffer())
+    .resize(columns, rows, { fit: "fill", fastShrinkOnLoad: false })
+    .raw()
+    .toBuffer();
+  const place = (i: number) => {
+    const [x, y] = [(i >> 2) % wide, Math.floor((i >> 2) / wide)];
+    return (
+      Math.floor(((y + 0.5) * rows) / tall) * columns + Math.floor(((x + 0.5) * columns) / wide)
+    );
+  };
+  const first = new Map<number, number>();
+  const even = ours.every((value, i) => {
+    const key = place(i) * 4 + (i & 3);
+    first.set(key, first.get(key) ?? value);
+    return first.get(key) === value;
+  });
+  const [average] = compare(
+    ours,
+    Uint8Array.from(ours, (_, i) => nth(cells, place(i) * 4 + (i & 3))),
+  );
+  report(
+    even && average <= 1,
+    `${rows} rows of ${columns} cells: ${even ? "even" : "not even"}, ${average.toFixed(2)} of 255 off on average`,
+  );
+}
+
 /** What reading a file ends in, which has to be pixels or an error that names the picture. */
 const outcome = (file: Uint8Array) => {
   try {

@@ -108,7 +108,7 @@ pub fn Template.set_font(mut template: Template, which: u64, bytes: [u8]) fails 
 }
 
 pub fn Template.parse(bytes: [u8]) -> Template fails { og.Error } {
-    if bytes.len() < 48 || !bytes[0..16].eq(b"og.blood card 3\n") { fail og.Error.Malformed }
+    if bytes.len() < 48 || !bytes[0..16].eq(b"og.blood card 4\n") { fail og.Error.Malformed }
     // The art, the numbers, the names of the texts, pictures and fonts, which only the loader reads, and then the fonts.
     let art = part(bytes, 0)?
     let (from, to) = part(bytes, 1)?

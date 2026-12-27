@@ -35,6 +35,10 @@ pub struct Art {
     /// 1/524288. `means` has pairs of `f32` for the first coefficient, as averages of `add` and `show`.
     priv grain: u64
     priv means: u64
+    /// What goes over pictures and under texts: a `u32` for every block of the card with which of the `covers` it has, from 1, or 0. Both are 0
+    /// for art without any. A cover has 64 numbers each for luma and both chromas, already times how much it hides, and for that.
+    priv covered: u64
+    priv covers: u64
 }
 
 /// Kinds of blocks.
@@ -42,15 +46,16 @@ priv const STILL: u32 = 0
 priv const SMOOTH: u32 = 1
 
 pub fn Art.parse(move bytes: Vec<u8>) -> Art fails { Error } {
-    if bytes.len() < 96 || !bytes[0..15].eq(b"og.blood art 2\n") { fail Error.Malformed }
+    if bytes.len() < 96 || !bytes[0..15].eq(b"og.blood art 3\n") { fail Error.Malformed }
     // First come the quantizers, 64 of luma and 64 of chroma, and Huffman tables for DC and AC of luma, then of chroma.
-    let at = [0u64; 17]
-    for i in 0..17 { at[i] = std.bytes.load_u32_le(bytes, 16 + i * 4).to_u64() }
-    if bytes.len() < at[5] + 12 { fail Error.Malformed }
+    let at = [0u64; 19]
+    for i in 0..19 { at[i] = std.bytes.load_u32_le(bytes, 16 + i * 4).to_u64() }
+    if bytes.len() < at[5] + 16 { fail Error.Malformed }
     let width = std.bytes.load_u32_le(bytes, at[5]).to_u64()
     let height = std.bytes.load_u32_le(bytes, at[5] + 4).to_u64()
     let smooth = std.bytes.load_u32_le(bytes, at[5] + 8).to_u64()
-    if width == 0 || height == 0 || bytes.len() < at[16] + smooth * 8 { fail Error.Malformed }
+    let covers = std.bytes.load_u32_le(bytes, at[5] + 12).to_u64()
+    if width == 0 || height == 0 || bytes.len() < at[18] + covers * 256 { fail Error.Malformed }
     Art {
         width, height, wide: (width + 7) / 8, tall: (height + 7) / 8, smooth
         header: jpeg_header(bytes, at, width, height)
@@ -58,7 +63,8 @@ pub fn Art.parse(move bytes: Vec<u8>) -> Art fails { Error } {
         firsts: [first_steps(bytes, at[0]), first_steps(bytes, at[0] + 64)]
         codes: [codes_from(bytes, at[1], at[2]), codes_from(bytes, at[3], at[4])]
         blocks: at[6], levels: at[7], starts: at[8], bits: at[9], places: at[10], pixels: at[11]
-        add: at[12], show: at[13], edge: at[14], grain: at[15], means: at[16], bytes: move bytes
+        add: at[12], show: at[13], edge: at[14], grain: at[15], means: at[16]
+        covered: if covers > 0 { at[17] } else { 0 }, covers: if covers > 0 { at[18] } else { 0 }, bytes: move bytes
     }
 }
 

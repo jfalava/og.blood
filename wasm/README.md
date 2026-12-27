@@ -117,6 +117,8 @@ bake({
 | `left`, and `top` or `bottom` | As for texts. |
 | `radius` | Of its corners, in px. Half of the width makes a circle of a square. |
 | `fit` | `cover`, the default, fills the place and cuts off what is too much. `contain` shows all of the picture, in the middle of the place. |
+| `blur` | The standard deviation of a blur in px, as in CSS, of 1 or more. The sides of the picture don't fade. |
+| `pixelate` | How many cells high the picture gets, each of one color. As many go across as makes them the closest to squares. |
 
 Such a template takes `loadTemplate` from `@jfalava/og/pictures`. A card then gets the bytes of a file under each name:
 
@@ -128,7 +130,19 @@ const avatar = await fetch("https://example.com/ana.jpg");
 draw({ title: "What the tide left behind", author: "Ana Ruiz", avatar: await avatar.arrayBuffer() });
 ```
 
-Pictures go under all texts, and each over those before it in `pictures`. A picture that is empty or missing on a card takes no room, and `draw` throws an error that says what is wrong with one that it can't read.
+Pictures go over the art and under all texts, and each over those before it in `pictures`. A picture that is empty or missing on a card takes no room, and `draw` throws an error that says what is wrong with one that it can't read.
+
+A card can't turn `blur` or `pixelate` off, so bake one template for cards that show a picture and another for those that hide it. Cells leave the outlines of what they hide: a face of 21 rows is still a face. A strong blur hides more.
+
+What goes over the pictures but under the texts, such as a shadow, a logo or an edge with a shape, is the `overlay` of the template. It is the same on every card, so cards don't pass it, and it takes hardly any time:
+
+```js
+bake({
+  // RGBA pixels of the whole card, clear where the card should show.
+  overlay: await sharp("overlay.png").ensureAlpha().raw().toBuffer(),
+  // ...
+});
+```
 
 It reads PNG, JPEG, WebP, GIF, BMP, QOI and PPM, and turns photos upright. Of an animation, it shows the first image. It can't read AVIF, HEIC or SVG. Color profiles are ignored, so photos in Display P3 look a bit duller, and colors in CMYK are only close.
 
@@ -141,6 +155,8 @@ It reads PNG, JPEG, WebP, GIF, BMP, QOI and PPM, and turns photos upright. Of an
 | Photo of 480 by 630, from the same size | 16 | 22 | |
 | Photo of 480 by 630, from 960 by 1260 | 29 | 48 | 41 |
 | Photo of 480 by 630, from 4032 by 3024 | 165 | | |
+
+A `blur` adds about 10 ms to a photo of 640 by 630 that comes in that size, and next to nothing to a larger JPEG file. `pixelate` adds 1 or 2 ms, and makes large JPEG files faster to read, as it needs less of them.
 
 JPEG files can have up to 25 million pixels, and others 9 million. Files at these limits worked in tests on Cloudflare, but they leave little room: a PNG file of 9 million pixels takes around 100 MB while it is read, and one with 16 bits per channel or a progressive JPEG file of 25 million up to 150 MB. Cloudflare only promises a Worker 128 MB for everything.
 

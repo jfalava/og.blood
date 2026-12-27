@@ -188,7 +188,7 @@ pub fn Art.draw(art: Art, mesh: Field, ink: Ink) -> Vec<u8> {
                 for q in 0..3 {
                     let levels = art.bytes[from + q * 64..from + q * 64 + 64]
                     for i in 0..64 { pixels[i] = levels[i].to_i8().to_f32() }
-                    ink.blend(mut pixels, place, q)
+                    art.finish(mut pixels, ink, place, q)
                     before[q] = art.put_pixels(mut bits, mut row, pixels, q, mut block, before[q])
                 }
                 continue
@@ -205,7 +205,7 @@ pub fn Art.draw(art: Art, mesh: Field, ink: Ink) -> Vec<u8> {
                     let levels = art.bytes[from..from + 64]
                     for i in 0..64 { pixels[i] += levels[i].to_i8().to_f32() }
                 }
-                ink.blend(mut pixels, place, q)
+                art.finish(mut pixels, ink, place, q)
                 before[q] = art.put_pixels(mut bits, mut row, pixels, q, mut block, before[q])
             }
         }
@@ -325,10 +325,14 @@ priv fn Art.mesh_pixels(art: Art, mut pixels: [f32; 64], block: u64, q: u64, fie
     }
 }
 
-/// Puts the pictures and the text in a block over a component of its pixels.
-priv fn Ink.blend(ink: Ink, mut pixels: [f32; 64], block: u64, q: u64) {
+/// Puts everything that goes over the art in a block over a component of its pixels: the pictures, the cover, and the texts.
+priv fn Art.finish(art: Art, mut pixels: [f32; 64], ink: Ink, block: u64, q: u64) {
     if ink.marks[block] & PICTURE != 0 {
         for shown in ink.pictures { blend_picture(shown, mut pixels, (block % ink.wide * 8).to_i64(), (block / ink.wide * 8).to_i64(), q) }
+    }
+    if art.covered > 0 {
+        let n = std.bytes.load_u32_le(art.bytes, art.covered + block * 4).to_u64()
+        if n > 0 { art.blend_cover(mut pixels, n - 1, q) }
     }
     for c in 0..ink.colors.len() {
         if ink.marks[block] & (1u32 << c.to_u32()) == 0 { continue }
@@ -336,6 +340,20 @@ priv fn Ink.blend(ink: Ink, mut pixels: [f32; 64], block: u64, q: u64) {
         let cell = ink.cells[from..from + 64]
         let color = if q == 0 { ink.colors[c][0] - 128.0f32 } else { ink.colors[c][q] }
         for i in 0..64 { pixels[i] += (color - pixels[i]) * (cell[i].to_f32() / 255.0f32) }
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn Art.blend_cover(art: Art, mut pixels: [f32; 64], cover: u64, q: u64) {
+    let from = art.covers + cover * 256
+    let add = art.bytes[from + q * 64..from + q * 64 + 64]
+    let hides = art.bytes[from + 192..from + 256]
+    // The luma of a pixel starts at -128.
+    let less: f32 = if q == 0 { 128.0 } else { 0.0 }
+    for i in 0..64 {
+        let color = if q == 0 { add[i].to_f32() } else { add[i].to_i8().to_f32() }
+        pixels[i] = (pixels[i] + less) * (1.0f32 - hides[i].to_f32() / 255.0f32) + color - less
     }
 }
 

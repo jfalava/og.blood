@@ -8,6 +8,8 @@ interface Pictures extends Module {
     width: number,
     height: number,
     whole: number,
+    blur: number,
+    rows: number,
     out: number,
     size: number,
   ) => number;
@@ -32,11 +34,16 @@ export type DrawPictures = (
   fonts?: Record<string, BufferSource | undefined>,
 ) => Uint8Array<ArrayBuffer>;
 
-/** The room for a picture on a card. `whole` is 1 for a picture that is shown whole, and 0 for one that fills the room. */
+/**
+ * The room for a picture on a card, and how it is shown there. `whole` is 1 for a picture that is shown whole, and 0 for one that fills the
+ * room. `blur` is in px, and `rows` how many cells high a pixelated picture is.
+ */
 export interface Size {
   readonly width: number;
   readonly height: number;
   readonly whole: number;
+  readonly blur?: number;
+  readonly rows?: number;
 }
 
 export type Read = (name: string, file: Uint8Array, size: Size) => Uint8Array;
@@ -46,7 +53,7 @@ export type Read = (name: string, file: Uint8Array, size: Size) => Uint8Array;
  */
 export const reader = (module: WebAssembly.Module): Read => {
   let instance: Pictures | undefined;
-  return (name, file, { width, height, whole }) => {
+  return (name, file, { width, height, whole, blur = 0, rows = 0 }) => {
     if (file.length === 0) {
       return file;
     }
@@ -63,7 +70,7 @@ export const reader = (module: WebAssembly.Module): Read => {
     const size = width * height * 4;
     const [from, out] = [alloc(file.length), alloc(size)];
     new Uint8Array(wasm.memory.buffer).set(file, from);
-    const flaw = wasm.og_read(from, file.length, width, height, whole, out, size);
+    const flaw = wasm.og_read(from, file.length, width, height, whole, blur, rows, out, size);
     const pixels = new Uint8Array(wasm.memory.buffer, out, size).slice();
     wasm.blood_free(out, size);
     wasm.blood_free(from, file.length);
