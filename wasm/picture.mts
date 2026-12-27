@@ -22,7 +22,7 @@ const FLAWS = [
   "has too many pixels: more than 25 million in a JPEG file, or 9 million in another",
 ];
 
-/** WebAssembly never gives memory back, so an instance that a large picture left with more than this isn't used again. */
+/** WebAssembly never gives memory back, so an instance that a card with a large picture left with more than this isn't used again. */
 const KEEP = 16 * 1024 * 1024;
 
 /**
@@ -48,12 +48,20 @@ export interface Size {
 
 export type Read = (name: string, file: Uint8Array, size: Size) => Uint8Array;
 
+export interface Reader {
+  /** Turns the file of a picture into RGBA pixels of the size that a card has for it. */
+  readonly read: Read;
+  /** Lets go of what the pictures of a card took, once all are read. */
+  readonly done: () => void;
+}
+
 /**
- * What turns the file of a picture into RGBA pixels of the size that a card has for it.
+ * All templates can share one, as each instance has memory of its own. All pictures of a card go through the same instance too: what isn't
+ * used any more is often only collected after the card, so an instance for each large picture would add up.
  */
-export const reader = (module: WebAssembly.Module): Read => {
+export const reader = (module: WebAssembly.Module): Reader => {
   let instance: Pictures | undefined;
-  return (name, file, { width, height, whole, blur = 0, rows = 0 }) => {
+  const read: Read = (name, file, { width, height, whole, blur = 0, rows = 0 }) => {
     if (file.length === 0) {
       return file;
     }
@@ -74,12 +82,16 @@ export const reader = (module: WebAssembly.Module): Read => {
     const pixels = new Uint8Array(wasm.memory.buffer, out, size).slice();
     wasm.blood_free(out, size);
     wasm.blood_free(from, file.length);
-    if (wasm.memory.buffer.byteLength <= KEEP) {
-      instance = wasm;
-    }
+    instance = wasm;
     if (flaw) {
       throw new Error(`og: ${name} ${FLAWS[flaw - 1]}`);
     }
     return pixels;
   };
+  const done = () => {
+    if (instance && instance.memory.buffer.byteLength > KEEP) {
+      instance = undefined;
+    }
+  };
+  return { read, done };
 };

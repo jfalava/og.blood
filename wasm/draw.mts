@@ -1,5 +1,5 @@
 // Of only types, this ends up in the published draw.d.mts as it is here, where the file is picture.mjs.
-import type { DrawPictures, Read, Size } from "./picture.mjs";
+import type { DrawPictures, Reader, Size } from "./picture.mjs";
 
 /** What every module of og.blood exports. */
 export interface Module extends WebAssembly.Exports {
@@ -148,21 +148,38 @@ export type Draw = (
 /**
  * Loads a template and draws one card, as the first ones are slower.
  *
- * @param read What reads pictures, if the template can have them.
+ * @param pictures What reads pictures, if the template can have them.
  */
 export const load = (
   module: WebAssembly.Module,
   template: BufferSource,
-  read?: Read,
+  pictures?: Reader,
 ): DrawPictures => {
   const file = bytesOf(template);
   let instance: ReturnType<typeof start> | undefined = start(module, file);
   const { items, fonts: brought } = contentsOf(file);
-  if (!read && items.some(({ picture }) => picture)) {
+  if (!pictures && items.some(({ picture }) => picture)) {
     throw new Error(
       "og: this template has pictures, which takes loadTemplate from @jfalava/og/pictures",
     );
   }
+  const fieldsOf = (card: Parameters<DrawPictures>[0]) =>
+    items.map(({ name, picture }) => {
+      const field = card[name] ?? "";
+      if (field === "") {
+        return field;
+      }
+      if (picture && pictures) {
+        if (typeof field === "string") {
+          throw new Error(`og: ${name} has to be the bytes of a picture`);
+        }
+        return pictures.read(name, bytesOf(field), picture);
+      }
+      if (typeof field !== "string") {
+        throw new Error(`og: ${name} has to be a text`);
+      }
+      return field;
+    });
   const drawCard: DrawPictures = (card, seed = "", fonts = {}) => {
     for (const name in card) {
       if (!items.some((item) => item.name === name)) {
@@ -174,22 +191,12 @@ export const load = (
         throw new Error(`og: the template has no font from cards named ${name}`);
       }
     }
-    const fields = items.map(({ name, picture }) => {
-      const field = card[name] ?? "";
-      if (field === "") {
-        return field;
-      }
-      if (picture && read) {
-        if (typeof field === "string") {
-          throw new Error(`og: ${name} has to be the bytes of a picture`);
-        }
-        return read(name, bytesOf(field), picture);
-      }
-      if (typeof field !== "string") {
-        throw new Error(`og: ${name} has to be a text`);
-      }
-      return field;
-    });
+    let fields: ReturnType<typeof fieldsOf>;
+    try {
+      fields = fieldsOf(card);
+    } finally {
+      pictures?.done();
+    }
     const { draw, setFont } = instance ?? start(module, file);
     // What traps leaves its instance in an unknown state, so only one that gets to the end is used again.
     instance = undefined;

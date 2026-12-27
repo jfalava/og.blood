@@ -160,6 +160,8 @@ A `blur` adds about 10 ms to a photo of 640 by 630 that comes in that size, and 
 
 JPEG files can have up to 25 million pixels, and others 9 million. Files at these limits worked in tests on Cloudflare, but they leave little room: a PNG file of 9 million pixels takes around 100 MB while it is read, and one with 16 bits per channel or a progressive JPEG file of 25 million up to 150 MB. Cloudflare only promises a Worker 128 MB for everything.
 
+Several pictures on a card take as much memory as the largest of them. Each template takes about 4 to 7 MB of its own once it has drawn a card, and more with whole Japanese or Chinese fonts.
+
 What reads pictures is about 350 kB after compression. Without this import, it isn't part of your Worker.
 
 ## Drawing cards

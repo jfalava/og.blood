@@ -15,7 +15,7 @@ import type { Segment } from "./outlines.ts";
 import { templates } from "./templates.ts";
 import type { Card } from "./templates.ts";
 
-const read = reader(
+const { read } = reader(
   new WebAssembly.Module(readFileSync(new URL("../wasm/picture.wasm", import.meta.url))),
 );
 const linear = (c: number) =>

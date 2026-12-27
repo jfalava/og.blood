@@ -5,9 +5,12 @@ import { readFileSync } from "node:fs";
 import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
 import type { Sharp } from "sharp";
+import { bake } from "../wasm/bake.mts";
 import { nth } from "../wasm/draw.mts";
+import { loadTemplate } from "../wasm/node-pictures.mts";
 import { reader } from "../wasm/picture.mts";
 import type { Size } from "../wasm/picture.mts";
+import { fonts } from "./templates.ts";
 
 interface Drawing {
   readonly straight: Buffer;
@@ -19,7 +22,7 @@ interface Drawing {
 const module = new WebAssembly.Module(
   readFileSync(new URL("../wasm/picture.wasm", import.meta.url)),
 );
-const read = reader(module);
+const { read, done } = reader(module);
 
 // No two sides or corners look the same, so that a picture that is turned, flipped or cut wrongly differs a lot.
 const draw = (width: number, height: number, background: boolean): Drawing => {
@@ -335,6 +338,7 @@ for (const [label, file] of [
 const outcome = (file: Uint8Array) => {
   try {
     read("avatar", file, { width: 60, height: 40, whole: 0 });
+    done();
     return "drawn";
   } catch (error) {
     if (!(error instanceof Error)) {
@@ -406,6 +410,48 @@ for (const [label, file] of Object.entries(small)) {
     ).join(", ")}`,
   );
 }
+// What isn't used any more is only collected after a card, and a Worker has 128 MB, so all the memory that is ever made counts here: for a
+// card of seven large pictures, and for six templates with a card each.
+const made: WebAssembly.Instance[] = [];
+WebAssembly.Instance = class extends WebAssembly.Instance {
+  constructor(source: WebAssembly.Module, imports?: WebAssembly.Imports) {
+    super(source, imports);
+    made.push(this);
+  }
+};
+const place = (i: number) => ({ left: i * 171, top: 0, width: 171, height: 300 });
+const template = bake({
+  width: 1200,
+  height: 300,
+  art: new Uint8Array(1200 * 300 * 4),
+  fonts,
+  texts: {},
+  pictures: Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`p${i}`, place(i)])),
+});
+const seven = (file: Uint8Array<ArrayBuffer>) =>
+  Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`p${i}`, file]));
+const memoryOf = (label: string, most: number, work: () => void) => {
+  made.length = 0;
+  work();
+  const all =
+    made.reduce((sum, { exports: { memory } }) => {
+      return sum + (memory && "buffer" in memory ? memory.buffer.byteLength : 0);
+    }, 0) /
+    2 ** 20;
+  report(all <= most, `${label}: ${all.toFixed(0)} MiB of memory`);
+};
+const [huge, usual] = [
+  Uint8Array.from(await plain(2000, 2500).png().toBuffer()),
+  Uint8Array.from(await plain(1280, 1260).png().toBuffer()),
+];
+memoryOf("Seven pictures of 5 megapixels", 64, () => {
+  loadTemplate(template)(seven(huge));
+});
+memoryOf("Six templates with pictures of 1.6 megapixels", 64, () => {
+  for (let i = 0; i < 6; i++) {
+    loadTemplate(template)(seven(usual));
+  }
+});
 if (failed) {
   process.exit(1);
 }
