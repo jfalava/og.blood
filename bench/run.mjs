@@ -22,7 +22,7 @@ const median = (times) => times.toSorted((a, b) => a - b)[times.length >> 1];
 const { template, cards, satori: tree } = templates[0];
 const background = await sharp(loadTemplate(readFileSync(join(out, "story.bin")))({}, "example.com/story")).png().toBuffer();
 writeFileSync(join(out, "bench-art.bin"), background);
-writeFileSync(join(out, "cards.json"), JSON.stringify(templates.map(({ cards }) => cards)));
+writeFileSync(join(out, "cards.json"), JSON.stringify(templates.map(({ template, cards }) => (template.pictures ? cards.slice(0, 1) : cards))));
 for (const name in fonts) writeFileSync(join(out, `bench-${name}.bin`), fonts[name]);
 
 const wrangler = join(dirname(require.resolve("wrangler/package.json")), "bin/wrangler.js");
@@ -61,7 +61,7 @@ const inWorkerd = async (name, port, queries) => {
     await once(server, "exit");
   }
 };
-await inWorkerd("og", 8801, templates.flatMap(({ name }, i) => [[`og.blood, one card of ${name}`, `&template=${i}`], [`og.blood, all cards of ${name}`, `&template=${i}&all`]]));
+await inWorkerd("og", 8801, templates.flatMap(({ name, template }, i) => [[`og.blood, one card of ${name}`, `&template=${i}`], ...(template.pictures ? [] : [[`og.blood, all cards of ${name}`, `&template=${i}&all`]])]));
 await inWorkerd("takumi", 8802, [["Takumi, with finished art", ""]]);
 
 const node = tree(cards[0], 104);

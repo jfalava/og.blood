@@ -1,7 +1,7 @@
-/// Everything about a card but what it says: its size, art, mesh and fonts, and where its texts go. `wasm/bake.mjs` writes it as one file.
+/// Everything about a card but what it says: its size, art, mesh and fonts, and where its texts and pictures go. `wasm/bake.mjs` writes it as one file.
 namespace og.card
 
-/// Where a side of a text is: at `at` px, that far from another text, or up to the text itself.
+/// Where a side of a text or picture is: at `at` px, that far from another one, or up to its size.
 @derive(Copy)
 priv struct Side {
     kind: Side.Kind
@@ -36,6 +36,19 @@ priv struct Spot {
     down: f64
 }
 
+/// One of a card's pictures.
+priv struct Frame {
+    left: Side
+    top: Side
+    bottom: Side
+    width: u64
+    height: u64
+    /// Of its corners.
+    radius: f64
+}
+
+pub enum Item { Text(Spot), Picture(Frame) }
+
 /// Random circles behind the blur. Each radius, in px, and opacity is somewhere from the first number up to that plus the second.
 priv struct Circles {
     count: u64
@@ -54,7 +67,10 @@ pub struct Template {
     priv mesh: og.Mesh
     priv circles: Circles
     pub fonts: Vec<og.Font>
-    pub texts: Vec<Spot>
+    /// Each comes after those it is next to.
+    pub items: Vec<Item>
+    /// Which of the items are pictures, from the lowest to the topmost.
+    priv pictures: Vec<u64>
 }
 
 /// The numbers of a template, in the order that `wasm/bake.mjs` writes them.
@@ -84,8 +100,8 @@ priv fn part(bytes: [u8], i: u64) -> (u64, u64) fails { og.Error } {
 }
 
 pub fn Template.parse(bytes: [u8]) -> Template fails { og.Error } {
-    if bytes.len() < 48 || !bytes[0..16].eq(b"og.blood card 1\n") { fail og.Error.Malformed }
-    // The art, the numbers, the names of the texts, which only the loader reads, and then the fonts.
+    if bytes.len() < 48 || !bytes[0..16].eq(b"og.blood card 2\n") { fail og.Error.Malformed }
+    // The art, the numbers, the names of the texts and pictures, which only the loader reads, and then the fonts.
     let art = part(bytes, 0)?
     let (from, to) = part(bytes, 1)?
     let numbers = Numbers { values: [] }
@@ -107,8 +123,15 @@ pub fn Template.parse(bytes: [u8]) -> Template fails { og.Error } {
         let (start, end) = part(bytes, 3 + i)?
         fonts.push(og.Font.parse(bytes[start..end].to_vec())?)
     }
-    let texts: Vec<Spot> = []
+    let items: Vec<Item> = []
     for _ in 0..numbers.count() {
+        if numbers.next() != 0.0 {
+            items.push(.Picture(Frame {
+                left: numbers.side(), top: numbers.side(), bottom: numbers.side()
+                width: numbers.count(), height: numbers.count(), radius: numbers.next()
+            }))
+            continue
+        }
         let spot = Spot {
             font: numbers.count(), slack: numbers.next(), spacing: numbers.next(), leading: numbers.next()
             color: numbers.color(), opacity: numbers.next().to_f32()
@@ -117,7 +140,9 @@ pub fn Template.parse(bytes: [u8]) -> Template fails { og.Error } {
             width: numbers.next(), across: numbers.next(), down: numbers.next(), sizes: []
         }
         for _ in 0..numbers.count() { spot.sizes.push(numbers.next()) }
-        texts.push(move spot)
+        items.push(.Text(move spot))
     }
-    Template { art: og.Art.parse(bytes[art.0..art.1].to_vec())?, light: og.Light.new(), mesh: move mesh, circles: move circles, fonts: move fonts, texts: move texts }
+    let pictures: Vec<u64> = []
+    for _ in 0..numbers.count() { pictures.push(numbers.count()) }
+    Template { art: og.Art.parse(bytes[art.0..art.1].to_vec())?, light: og.Light.new(), mesh: move mesh, circles: move circles, fonts: move fonts, items: move items, pictures: move pictures }
 }

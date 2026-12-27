@@ -1,10 +1,11 @@
 // The templates that every check uses, with their cards. Between them they have each kind of block, side and alignment, sizes that are and
-// aren't whole blocks, a mesh in one part, everywhere and nowhere. `satori` is the same layout for Satori, written by hand.
+// aren't whole blocks, a mesh in one part, everywhere and nowhere, and pictures. `satori` is the same layout for Satori, written by hand.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const { Resvg } = require("@resvg/resvg-js");
+const sharp = require("sharp");
 const font = (name) => readFileSync(require.resolve(`@expo-google-fonts/${name}.ttf`));
 export const fonts = {
   text: font("open-sans/400Regular/OpenSans_400Regular"),
@@ -66,6 +67,38 @@ const event = {
     notes: { font: "text", size: 30, leading: 1.5, color: "#ffffff", opacity: 0.9, lines: 5, left: 80, top: { next: "title", gap: 30 }, width: 900 },
   },
 };
+const profile = {
+  width: 1000,
+  height: 540,
+  art: art(1000, 540, (mesh) => `<rect width="1000" height="540" fill="#fbf7ee"/><rect y="150" width="640" height="240" fill="${mesh}"/>`),
+  mesh: { x: 0, y: 150, width: 640, height: 240, background: "#1d3b53", colors: ["#2f7f8f", "#e3a857", "#1d3b53"], circles: 7, radius: [60, 90], opacity: [0.5, 0.4], blur: 32 },
+  fonts,
+  texts: {
+    name: { font: "bold", size: 36, color: "#ffffff", left: { next: "avatar", gap: 24 }, top: 200 },
+    role: { font: "text", size: 24, color: "#dbe7ee", left: { next: "avatar", gap: 24 }, top: { next: "name", gap: 6 } },
+    about: { font: "text", size: 22, leading: 1.4, color: "#33404a", lines: 3, left: 60, top: 410, width: 540 },
+    credit: { font: "text", size: 16, color: "#fffffe", left: 660, bottom: 525 },
+  },
+  // One goes over the right side of the card, one is round and over both that and a mesh, and one keeps its shape.
+  pictures: {
+    photo: { left: 640, top: 0, width: 380, height: 540 },
+    avatar: { left: 570, top: 180, width: 140, height: 140, radius: 70 },
+    logo: { left: 60, bottom: 110, width: 150, height: 60, fit: "contain" },
+  },
+};
+const drawing = (width, height, content) => sharp(new Resvg(svg(width, height, content)).render().asPng());
+const [scene, face, sign] = [
+  drawing(760, 1080, `<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#7fb4d8"/><stop offset="1" stop-color="#f6dcb4"/></linearGradient><rect width="760" height="1080" fill="url(#sky)"/><path d="M0 700 260 420 470 660 610 520 760 690V1080H0Z" fill="#41606b"/><path d="M0 860C200 780 420 960 760 820V1080H0Z" fill="#23383d"/>${grain(760, 1080, 0.15)}`),
+  drawing(420, 280, `<rect width="420" height="280" fill="#d9c3a5"/><circle cx="210" cy="120" r="62" fill="#7a4a32"/><path d="M90 280C100 190 320 190 330 280Z" fill="#a23b2e"/><circle cx="188" cy="112" r="7" fill="#fff"/><circle cx="232" cy="112" r="7" fill="#fff"/>`),
+  drawing(200, 200, `<circle cx="100" cy="100" r="96" fill="#c2412d" opacity="0.85"/><path d="M60 140 100 50 140 140Z" fill="#fff"/>`),
+];
+const pictures = [
+  { photo: await scene.clone().jpeg({ quality: 92 }).toBuffer(), avatar: await face.clone().png().toBuffer(), logo: await sign.clone().png().toBuffer() },
+  { photo: await scene.clone().webp({ quality: 92 }).toBuffer(), avatar: await face.clone().jpeg({ quality: 92 }).toBuffer(), logo: await sign.clone().webp({ lossless: true }).toBuffer() },
+  { avatar: await face.clone().webp({ quality: 92 }).toBuffer() },
+  { photo: await scene.clone().png().toBuffer(), logo: await sign.clone().gif().toBuffer() },
+  {},
+];
 
 const words = "It was a bright cold day in April, and the clocks were striking thirteen. AV To We Type-safe fi/fl don't (stop) — ever: 1,234.5 % Ångström".split(" ");
 let state = 7;
@@ -77,7 +110,7 @@ const sentence = (n) => Array.from({ length: n }, () => words[random(words.lengt
 const many = (count, first, card) => [...first, ...Array.from({ length: count }, (_, i) => card(i))];
 
 /**
- * Each with a name, the template, its cards and what Satori draws for a card. Where a text has many sizes, `size` is the one it gets.
+ * Each with a name, the template, its cards and what Satori draws for a card, with empty boxes for pictures. Where a text has many sizes, `size` is the one it gets.
  * Centered and right-aligned texts here are never cut: Satori then aligns the line as if it weren't, which leaves the ellipsis off its place.
  */
 export const templates = [
@@ -124,6 +157,23 @@ export const templates = [
         box({ position: "absolute", left: 900, top: 70 }, [text(event, card, "date")]),
         box({ position: "absolute", left: 80, bottom: 839 - 520, flexDirection: "column", gap: 18 }, [text(event, card, "place"), text(event, card, "title", size)]),
         box({ position: "absolute", left: 80, top: 520 + 30 }, [text(event, card, "notes")]),
+      ]),
+  },
+  {
+    name: "profile",
+    template: profile,
+    cards: many(20, [{ ...pictures[0], name: "Ana Ruiz", role: "Editor", about: "Three winters on a beach that moves a little further inland every year, and the people who count it.", credit: "Photo: Leo Brandt" }], (i) => ({
+      ...pictures[(i + 1) % pictures.length],
+      name: sentence(1 + (i % 3)),
+      role: i % 4 ? sentence(1 + (i % 4)) : "",
+      about: sentence(1 + i * 2),
+      credit: i % 3 ? sentence(2) : "",
+    })),
+    satori: (card) =>
+      box({ width: 1000, height: 540, position: "relative" }, [
+        box({ position: "absolute", left: 570, top: 200 }, [card.avatar && box({ width: 140, marginRight: 24, flexShrink: 0 }, ""), box({ flexDirection: "column", gap: 6 }, [text(profile, card, "name"), text(profile, card, "role")])]),
+        box({ position: "absolute", left: 60, top: 410 }, [text(profile, card, "about")]),
+        box({ position: "absolute", left: 660, bottom: 15 }, [text(profile, card, "credit")]),
       ]),
   },
 ];

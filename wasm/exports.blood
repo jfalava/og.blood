@@ -7,8 +7,8 @@ pub fn c_open(file: [u8]) -> u64 {
     std.hot.box_new<og.card.Template>(move template)
 }
 
-/// Draws a card from its seed and texts one after another, each ending where `ends` says. Returns the length of the JPEG file, which is
-/// only in `out` if it fits.
+/// Draws a card from its seed and then its texts and the pixels of its pictures one after another, each ending where `ends` says. Returns the
+/// length of the JPEG file, which is only in `out` if it fits.
 @export("og_draw")
 pub fn c_draw(template: u64, fields: [u8], ends: [u32], mut out: [u8]) -> u32 {
     let card = og.card.Card.from_fields(fields, ends)

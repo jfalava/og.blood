@@ -2,13 +2,18 @@ namespace og.card
 
 /// Draws a card as a JPEG file.
 pub fn Template.draw(template: Template, card: Card) -> Vec<u8> {
-    let layout = template.layout(card)
+    let (glyphs, taken) = template.layout(card)
     let ink = og.Ink.new(template.art.wide, template.art.tall)
-    for i in 0..layout.len() {
-        if layout[i].len() == 0 { continue }
-        let spot: Spot = template.texts[i]
+    for i in template.pictures {
+        let .Picture(frame) = template.items[i] else { continue }
+        if taken[i].empty { continue }
+        ink.add_picture(card.fields[i].clone(), frame.width, frame.height, taken[i].left.to_i64(), taken[i].top.to_i64(), frame.radius)
+    }
+    for i in 0..glyphs.len() {
+        let .Text(spot) = template.items[i] else { continue }
+        if glyphs[i].len() == 0 { continue }
         ink.add_color(spot.color)
-        ink.draw(template.fonts[spot.font], layout[i], spot.opacity)
+        ink.draw(template.fonts[spot.font], glyphs[i], spot.opacity)
     }
     template.art.draw(og.blur_blobs(template.light, template.mesh, blobs(template.circles, card.seed)), ink)
 }

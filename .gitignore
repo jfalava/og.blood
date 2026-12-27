@@ -4,6 +4,8 @@
 /wasm/bake.d.mts
 /wasm/draw.d.mts
 /wasm/node.d.mts
+/wasm/node-pictures.d.mts
+/wasm/picture.d.mts
 /wasm/NOTICE
 /wasm/LICENSE
 /bench/*.json

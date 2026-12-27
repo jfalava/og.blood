@@ -1,0 +1,156 @@
+/// Pictures that come with a card, such as a photo or an avatar: reading the file and making it fit its place.
+namespace og.picture
+
+/// Reading all of a picture takes about 10 bytes for each pixel, and a Worker has 128 MB for everything.
+priv const MOST_WHOLE: u64 = 9_000_000
+/// JPEG files can be read at a part of their size.
+priv const MOST_JPEG: u64 = 25_000_000
+
+/// Puts the pixels of a picture in `out` as RGBA, `wide` by `tall`. It fills all of that and loses what is too much on two sides, or with
+/// `whole` as 1, all of it shows and two sides may stay clear. Returns 0, or 1 for a format that it can't read, 2 for a damaged file and
+/// 3 for too many pixels.
+@export("og_read")
+pub fn c_read(file: [u8], wide: u32, tall: u32, whole: u32, mut out: [u8]) -> u32 {
+    let pixels = try { fit_picture(file, wide.to_u64(), tall.to_u64(), whole == 1)? } catch {
+        image.Error.Unsupported => return 1
+        image.Error.Malformed => return 2
+        image.Error.PixelLimit { .. } => return 3
+    }
+    let _ = std.slice.copy_from<u8>(mut out, pixels)
+    0
+}
+
+priv fn fit_picture(file: [u8], wide: u64, tall: u64, whole: bool) -> Vec<u8> fails { image.Error } {
+    // Some writers split a PNG file into chunks of 8 KB, so large ones have thousands.
+    let caps = image.Caps { max_pixels: MOST_JPEG, max_chunks: 65_536 }
+    let header = image.inspect(file, caps)?
+    let pixels = header.w.to_u64() * header.h.to_u64()
+    if !(header.format is .Jpeg) && pixels > MOST_WHOLE { fail image.Error.PixelLimit { w: header.w, h: header.h } }
+    let turned = orientation(file)
+    // The place as the file sees it, which may lie on its side.
+    let (w, h) = if turned >= 5 { (tall, wide) } else { (wide, tall) }
+    let (from, to) = fitted(header.w.to_u64(), header.h.to_u64(), w, h, whole)
+    // In eighths. An eighth or a quarter of a JPEG file is faster to read and takes less memory. A half only takes less memory.
+    let scale: u64 = 8
+    let picture = if header.format is .Jpeg {
+        if pixels > MOST_WHOLE { scale = 4 }
+        for eighths in [2u64, 1] { if from.0 * eighths >= to.0 * 8 && from.1 * eighths >= to.1 * 8 { scale = eighths } }
+        image.jpeg_decode_with(file, caps, image.JpegOptions { scale: scale.to_u32() })?
+    } else { image.decode(file, caps)? }
+    // Reduced sizes are rounded up, so the last row or column can be mostly filling.
+    let shown = (share(from.0, scale, 8), share(from.1, scale, 8))
+    if shown.0 < picture.w.to_u64() || shown.1 < picture.h.to_u64() { picture = middle(picture, shown.0, shown.1) }
+    let sized = upright(image.resize(picture, to.0.to_u32(), to.1.to_u32())?, turned)
+    let (sw, sh) = (sized.w.to_u64(), sized.h.to_u64())
+    if sw == wide && sh == tall { return sized.pixels }
+    let out = Vec.filled<u8>(wide * tall * 4, 0)
+    let (left, top) = ((wide - sw) / 2, (tall - sh) / 2)
+    for y in 0..sh {
+        let at = ((top + y) * wide + left) * 4
+        let _ = std.slice.copy_from<u8>(mut out[at..at + sw * 4], sized.pixels[y * sw * 4..(y + 1) * sw * 4])
+    }
+    out
+}
+
+/// How much of a picture shows in a place, across and down, and how large it gets there.
+priv fn fitted(w: u64, h: u64, wide: u64, tall: u64, whole: bool) -> ((u64, u64), (u64, u64)) {
+    let wider = w * tall > h * wide
+    if whole {
+        let to = if wider { (wide, share(h, wide, w)) } else { (share(w, tall, h), tall) }
+        return ((w, h), to)
+    }
+    (if wider { (std.num.min(share(h, wide, tall), w), h) } else { (w, std.num.min(share(w, tall, wide), h)) }, (wide, tall))
+}
+
+/// `size * to / from`, rounded, and at least 1.
+priv fn share(size: u64, to: u64, from: u64) -> u64 { std.num.max((size * to + from / 2) / from, 1) }
+
+/// The middle of a picture.
+priv fn middle(source: view image.Image, w: u64, h: u64) -> image.Image {
+    let wide = source.w.to_u64()
+    let (left, top) = ((wide - w) / 2, (source.h.to_u64() - h) / 2)
+    let pixels = Vec.with_capacity<u8>(w * h * 4)
+    for y in top..top + h { pixels.push_bytes(source.pixels[(y * wide + left) * 4..(y * wide + left + w) * 4]) }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move pixels }
+}
+
+/// The picture as an EXIF `orientation` says to show it. Its sides change places from 5 on.
+priv fn upright(move source: image.Image, orientation: u32) -> image.Image {
+    if orientation == 1 { return source }
+    let sideways = orientation >= 5
+    let (w, h) = (source.w.to_u64(), source.h.to_u64())
+    let from_right = orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8
+    let from_bottom = orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7
+    let (wide, tall) = if sideways { (h, w) } else { (w, h) }
+    let pixels = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..tall {
+        for x in 0..wide {
+            let (along, down) = if sideways { (y, x) } else { (x, y) }
+            let from = ((if from_bottom { h - 1 - down } else { down }) * w + (if from_right { w - 1 - along } else { along })) * 4
+            pixels.push_bytes(source.pixels[from..from + 4])
+        }
+    }
+    image.Image { w: wide.to_u32(), h: tall.to_u32(), pixels: move pixels }
+}
+
+/// How a file says to turn its picture, from 1, which is upright, to 8. Phones write photos as the sensor saw them, and leave the rest
+/// to this. Reading EXIF data follows jxl.blood.
+priv fn orientation(file: [u8]) -> u32 {
+    let exif = find_exif(file)
+    let tiff = if starts(exif, 0, b"Exif\x00\x00") { exif[6..] } else { exif }
+    let big = starts(tiff, 0, b"MM\x00\x2a")
+    if (!big && !starts(tiff, 0, b"II\x2a\x00")) || tiff.len() < 8 { return 1 }
+    let directory = number(tiff, 4, 4, big)
+    if directory + 2 > tiff.len() { return 1 }
+    for i in 0..number(tiff, directory, 2, big) {
+        let entry = directory + 2 + i * 12
+        if entry + 12 > tiff.len() { break }
+        if number(tiff, entry, 2, big) != 0x0112 { continue }
+        let value = number(tiff, entry + 8, 2, big)
+        return if number(tiff, entry + 2, 2, big) == 3 && value >= 1 && value <= 8 { value.to_u32() } else { 1 }
+    }
+    1
+}
+
+/// The EXIF data of a JPEG, PNG or WebP file, or nothing.
+priv fn find_exif(file: [u8]) -> [u8] {
+    if starts(file, 0, b"\xff\xd8") {
+        let at: u64 = 2
+        while at + 4 <= file.len() && file[at] == 0xff {
+            let marker = file[at + 1]
+            if marker == 0xff { at += 1; continue }
+            if marker == 0xda || marker == 0xd9 { break }
+            // The size counts its own two bytes.
+            let size = number(file, at + 2, 2, true)
+            if size < 2 { break }
+            if marker == 0xe1 && starts(file, at + 4, b"Exif\x00\x00") { return cut(file, at + 4, size - 2) }
+            at += 2 + size
+        }
+    } else if starts(file, 0, b"\x89PNG") {
+        let at: u64 = 8
+        while at + 8 <= file.len() {
+            let size = number(file, at, 4, true)
+            if starts(file, at + 4, b"eXIf") { return cut(file, at + 8, size) }
+            at += 12 + size
+        }
+    } else if starts(file, 0, b"RIFF") && starts(file, 8, b"WEBP") {
+        let at: u64 = 12
+        while at + 8 <= file.len() {
+            let size = number(file, at + 4, 4, false)
+            if starts(file, at, b"EXIF") { return cut(file, at + 8, size) }
+            at += 8 + size + size % 2
+        }
+    }
+    file[0..0]
+}
+
+priv fn starts(bytes: [u8], at: u64, prefix: [u8]) -> bool { at + prefix.len() <= bytes.len() && bytes[at..at + prefix.len()].eq(prefix) }
+
+/// `size` bytes from `at`, or as many as there are.
+priv fn cut(bytes: [u8], at: u64, size: u64) -> [u8] { bytes[at..std.num.min(at + size, bytes.len())] }
+
+priv fn number(bytes: [u8], at: u64, size: u64, big: bool) -> u64 {
+    let n: u64 = 0
+    for i in 0..size { n = (n << 8) | bytes[if big { at + i } else { at + size - 1 - i }].to_u64() }
+    n
+}

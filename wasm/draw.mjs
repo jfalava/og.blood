@@ -1,16 +1,16 @@
 /** Enough for most cards. One that takes more is drawn again with more room. */
 const ROOM = 512 * 1024;
 
-const bytesOf = (source) => (ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : new Uint8Array(source));
+export const bytesOf = (source) => (ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : new Uint8Array(source));
 
-/** The names of a template's texts, in the order the module takes them. */
-const namesOf = (file) => {
+/** The names of a template's texts and pictures, in the order the module takes them, and the size of each picture. */
+const itemsOf = (file) => {
   const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
   const start = view.getUint32(32, true);
   return JSON.parse(new TextDecoder().decode(file.subarray(start, start + view.getUint32(36, true))));
 };
 
-/** An instance with a template loaded. Returns what draws a card from its seed and texts. */
+/** An instance with a template loaded. Returns what draws a card from its seed and fields. */
 const start = (module, file) => {
   const { exports: wasm } = new WebAssembly.Instance(module, {});
   wasm.__wasm_call_ctors?.();
@@ -29,7 +29,7 @@ const start = (module, file) => {
   let out = alloc(room);
   const encoder = new TextEncoder();
   return (fields) => {
-    const parts = fields.map((field) => encoder.encode(field));
+    const parts = fields.map((field) => (typeof field === "string" ? encoder.encode(field) : field));
     const size = parts.reduce((sum, { length }) => sum + length, 0);
     const text = alloc(size);
     const ends = alloc(parts.length * 4);
@@ -64,21 +64,29 @@ const start = (module, file) => {
  *
  * @param {WebAssembly.Module} module
  * @param {BufferSource} template
- * @returns {Draw}
+ * @param {import("./picture.mjs").Read} [read] What reads pictures, if the template can have them.
+ * @returns {import("./picture.mjs").DrawPictures}
  */
-export const load = (module, template) => {
+export const load = (module, template, read) => {
   const file = bytesOf(template);
   let instance = start(module, file);
-  const names = namesOf(file);
-  const drawCard = (texts, seed = "") => {
-    for (const name in texts) if (!names.includes(name)) throw new Error(`og: the template has no text named ${name}`);
+  const items = itemsOf(file);
+  if (!read && items.some(({ picture }) => picture)) throw new Error("og: this template has pictures, which takes loadTemplate from @jfalava/og/pictures");
+  const drawCard = (card, seed = "") => {
+    for (const name in card) if (!items.some((item) => item.name === name)) throw new Error(`og: the template has no text or picture named ${name}`);
+    const fields = items.map(({ name, picture }) => {
+      const field = card[name] ?? "";
+      if (field === "") return field;
+      if ((typeof field === "string") === Boolean(picture)) throw new Error(`og: ${name} has to be ${picture ? "the bytes of a picture" : "a text"}`);
+      return picture ? read(name, bytesOf(field), picture) : field;
+    });
     const draw = instance ?? start(module, file);
     // What traps leaves its instance in an unknown state, so only one that gets to the end is used again.
     instance = undefined;
-    const card = draw([seed, ...names.map((name) => texts[name] ?? "")]);
+    const drawn = draw([seed, ...fields]);
     instance = draw;
-    return card;
+    return drawn;
   };
-  drawCard(Object.fromEntries(names.map((name) => [name, "All of a card's code is ready once it has run."])));
+  drawCard(Object.fromEntries(items.filter(({ picture }) => !picture).map(({ name }) => [name, "All of a card's code is ready once it has run."])));
   return drawCard;
 };

@@ -1,11 +1,15 @@
 // Draws `n` cards of a template in one request: always the first one, or with `all` every card of the checks in turn.
 import event from "../out/event.bin";
+import profile from "../out/profile.bin";
 import quote from "../out/quote.bin";
 import story from "../out/story.bin";
-import cards from "../out/cards.json";
+import json from "../out/cards.json";
 import { loadTemplate } from "../wasm/worker.mjs";
+import { loadTemplate as loadWithPictures } from "../wasm/worker-pictures.mjs";
 
-const draws = [story, quote, event].map((template) => loadTemplate(template));
+const draws = [...[story, quote, event].map((template) => loadTemplate(template)), loadWithPictures(profile)];
+// Pictures are in JSON as Node.js writes a Buffer.
+const cards = json.map((cards) => cards.map((card) => Object.fromEntries(Object.entries(card).map(([name, field]) => [name, field.data ? Uint8Array.from(field.data) : field]))));
 
 export default {
   fetch(request) {

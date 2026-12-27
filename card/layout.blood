@@ -1,27 +1,23 @@
 namespace og.card
 
-/// What a card says. Empty texts aren't drawn.
+/// What a card says and shows. Empty texts and pictures are left out.
 pub struct Card {
     /// What the mesh depends on.
     pub seed: str
-    /// In the order of the template.
-    pub texts: Vec<str>
+    /// For every item of the template a text in UTF-8, or the pixels of a picture as RGBA in the size of its frame.
+    pub fields: Vec<Vec<u8>>
 }
 
-/// The card from its seed and its texts one after another in UTF-8. `ends` has where each ends.
+/// The card from its seed and fields one after another. `ends` has where each ends.
 pub fn Card.from_fields(bytes: [u8], ends: [u32]) -> Card {
-    let texts: Vec<str> = []
-    for i in 1..ends.len() { texts.push(field(bytes, ends, i)) }
-    Card { seed: field(bytes, ends, 0), texts: move texts }
+    let fields: Vec<Vec<u8>> = []
+    for i in 1..ends.len() { fields.push(bytes[ends[i - 1].to_u64()..ends[i].to_u64()].to_vec()) }
+    Card { seed: std.text.from_utf8_lossy(bytes[0..ends[0].to_u64()]), fields: move fields }
 }
 
-priv fn field(bytes: [u8], ends: [u32], i: u64) -> str {
-    std.text.from_utf8_lossy(bytes[(if i == 0 { 0 } else { ends[i - 1].to_u64() })..ends[i].to_u64()])
-}
-
-/// Where a text ended up, for those that go next to it. An empty one has no size, and nothing keeps a distance from it.
+/// Where a text or picture ended up, for those that go next to it. An empty one has no size, and nothing keeps a distance from it.
 @derive(Copy)
-priv struct Taken {
+pub struct Taken {
     left: f64
     right: f64
     top: f64
@@ -31,43 +27,58 @@ priv struct Taken {
 
 priv const ANY_LINES: u64 = 0xffff_ffff
 
-/// Where the glyphs of each text of the card go.
-pub fn Template.layout(template: Template, card: Card) -> Vec<Vec<og.Placed>> {
+/// Where every item of the card goes, and the glyphs of its texts.
+pub fn Template.layout(template: Template, card: Card) -> (Vec<Vec<og.Placed>>, Vec<Taken>) {
     let out: Vec<Vec<og.Placed>> = []
     let taken: Vec<Taken> = []
-    for i in 0..template.texts.len() {
-        let spot: Spot = template.texts[i]
-        let font: og.Font = template.fonts[spot.font]
+    for i in 0..template.items.len() {
         let placed: Vec<og.Placed> = []
-        let words = if i < card.texts.len() { og.collapse_spaces(og.without_emoji(card.texts[i], font)) } else { "" }
-        let left = side(spot.left, taken, { t => if t.empty { t.left } else { t.right + spot.left.at } })
-        let top = side(spot.top, taken, { t => if t.empty { t.top } else { t.bottom + spot.top.at } })
-        let bottom = side(spot.bottom, taken, { t => if t.empty { t.bottom } else { t.top - spot.bottom.at } })
-        if spot.bottom.kind is .Free { bottom = top }
-        if spot.top.kind is .Free { top = bottom }
-        if words.len() == 0 {
-            taken.push(Taken { left, right: left, top, bottom, empty: true })
-            out.push(move placed)
-            continue
-        }
-
-        let text = og.Text.new(font, words, spot.spacing != 0.0)
-        let width = if !spot.wraps { std.f64.INFINITY } else if spot.width > 0.0 { spot.width } else { template.art.width.to_f64() - left }
-        let style = at_size(spot, pick_size(spot, text, font, width))
-        let (count, widest) = text.measure(font, style, width)
-        if !spot.wraps { width = widest }
-        let height = std.num.min(count, spot.lines).to_f64() * og.line_height(font, style)
-        if spot.top.kind is .Free { top = bottom - height }
-        else if !(spot.bottom.kind is .Free) { top = og.round_layout(top + (bottom - top - height) * spot.down) }
-        text.place(font, style, left, top, width, spot.across, if spot.wraps { spot.lines } else { ANY_LINES }, mut placed)
-        let start = left + (width - widest) * spot.across
-        taken.push(Taken { left: start, right: start + widest, top, bottom: top + height, empty: false })
+        let field: [u8] = if i < card.fields.len() { card.fields[i] } else { [] }
+        taken.push(match template.items[i] {
+            .Text(spot) => template.place_text(spot, std.text.from_utf8_lossy(field), taken, mut placed)
+            .Picture(frame) => place_picture(frame, field.len() == 0, taken)
+        })
         out.push(move placed)
     }
-    out
+    (move out, move taken)
 }
 
-/// Where a side is, which `next` works out from the text it goes next to.
+/// The left, top and bottom of an item. Without a bottom, or a top, both are the same.
+priv fn sides(left: Side, top: Side, bottom: Side, taken: [Taken]) -> (f64, f64, f64) {
+    let x = side(left, taken, { t => if t.empty { t.left } else { t.right + left.at } })
+    let y0 = side(top, taken, { t => if t.empty { t.top } else { t.bottom + top.at } })
+    let y1 = side(bottom, taken, { t => if t.empty { t.bottom } else { t.top - bottom.at } })
+    (x, if top.kind is .Free { y1 } else { y0 }, if bottom.kind is .Free { y0 } else { y1 })
+}
+
+/// Pictures go to whole pixels, so that they stay sharp.
+priv fn place_picture(frame: Frame, empty: bool, taken: [Taken]) -> Taken {
+    let (left, top, bottom) = sides(frame.left, frame.top, frame.bottom, taken)
+    if empty { return Taken { left, right: left, top, bottom, empty } }
+    left = std.f64.floor(left + 0.5)
+    top = std.f64.floor((if frame.top.kind is .Free { bottom - frame.height.to_f64() } else { top }) + 0.5)
+    Taken { left, right: left + frame.width.to_f64(), top, bottom: top + frame.height.to_f64(), empty }
+}
+
+pub fn Template.place_text(template: Template, spot: Spot, said: str, taken: [Taken], mut placed: Vec<og.Placed>) -> Taken {
+    let font: og.Font = template.fonts[spot.font]
+    let words = og.collapse_spaces(og.without_emoji(said, font))
+    let (left, top, bottom) = sides(spot.left, spot.top, spot.bottom, taken)
+    if words.len() == 0 { return Taken { left, right: left, top, bottom, empty: true } }
+    let text = og.Text.new(font, words, spot.spacing != 0.0)
+    let width = if !spot.wraps { std.f64.INFINITY } else if spot.width > 0.0 { spot.width } else { template.art.width.to_f64() - left }
+    let style = at_size(spot, pick_size(spot, text, font, width))
+    let (count, widest) = text.measure(font, style, width)
+    if !spot.wraps { width = widest }
+    let height = std.num.min(count, spot.lines).to_f64() * og.line_height(font, style)
+    if spot.top.kind is .Free { top = bottom - height }
+    else if !(spot.bottom.kind is .Free) { top = og.round_layout(top + (bottom - top - height) * spot.down) }
+    text.place(font, style, left, top, width, spot.across, if spot.wraps { spot.lines } else { ANY_LINES }, mut placed)
+    let start = left + (width - widest) * spot.across
+    Taken { left: start, right: start + widest, top, bottom: top + height, empty: false }
+}
+
+/// Where a side is, which `next` works out from the item it goes next to.
 priv fn side(side: Side, taken: [Taken], next: Taken -> f64) -> f64 {
     match side.kind {
         .Free => 0.0

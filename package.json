@@ -3,10 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "mkdir -p out && blood build og.wasm.c_open --emit cdylib --target wasm32-unknown-unknown -o wasm/og.wasm && blood build og.check.c_font --emit cdylib --target wasm32-unknown-unknown -o out/check.wasm && node check/bake.mjs",
-    "check": "node check/shape.mjs && node check/layout.mjs && node check/pixels.mjs",
+    "build": "mkdir -p out && blood build og.wasm.c_open --emit cdylib --target wasm32-unknown-unknown -o wasm/og.wasm && blood build og.picture.c_read --emit cdylib --target wasm32-unknown-unknown -o wasm/picture.wasm && blood build og.check.c_font --emit cdylib --target wasm32-unknown-unknown -o out/check.wasm && node check/bake.mjs",
+    "check": "node check/shape.mjs && node check/layout.mjs && node check/pictures.mjs && node check/pixels.mjs",
     "bench": "node bench/run.mjs",
-    "pack": "cp LICENSE NOTICE wasm/ && rm -f wasm/bake.d.mts wasm/draw.d.mts wasm/node.d.mts && tsc wasm/draw.mjs wasm/bake.mjs --allowJs --declaration --emitDeclarationOnly --target esnext --module nodenext --lib esnext,dom --outDir wasm && npm pack ./wasm --pack-destination out"
+    "pack": "cp LICENSE NOTICE wasm/ && rm -f wasm/bake.d.mts wasm/draw.d.mts wasm/node.d.mts wasm/node-pictures.d.mts wasm/picture.d.mts && tsc wasm/draw.mjs wasm/bake.mjs --allowJs --declaration --emitDeclarationOnly --target esnext --module nodenext --lib esnext,dom --outDir wasm && npm pack ./wasm --pack-destination out"
   },
   "devDependencies": {
     "@expo-google-fonts/open-sans": "0.4.2",

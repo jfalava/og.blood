@@ -1,0 +1,10 @@
+/// Reads the files of pictures. A module of its own, as it is several times as large as what draws cards, and most cards have no pictures.
+Package {
+    name: "og.picture"
+    version: "0.1.0"
+    src: "."
+    entry: "og.picture.c_read"
+    caps: []
+    deps: [Dep { name: "image", source: .Blood }]
+    ffi: Ffi { symbols: ["og_*"] }
+}

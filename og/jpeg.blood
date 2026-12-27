@@ -325,14 +325,33 @@ priv fn Art.mesh_pixels(art: Art, mut pixels: [f32; 64], block: u64, q: u64, fie
     }
 }
 
-/// Puts the text in a block over a component of its pixels.
+/// Puts the pictures and the text in a block over a component of its pixels.
 priv fn Ink.blend(ink: Ink, mut pixels: [f32; 64], block: u64, q: u64) {
+    if ink.marks[block] & PICTURE != 0 {
+        for shown in ink.pictures { blend_picture(shown, mut pixels, (block % ink.wide * 8).to_i64(), (block / ink.wide * 8).to_i64(), q) }
+    }
     for c in 0..ink.colors.len() {
         if ink.marks[block] & (1u32 << c.to_u32()) == 0 { continue }
         let from = ink.places[c * ink.wide * ink.tall + block].to_u64() * 64
         let cell = ink.cells[from..from + 64]
         let color = if q == 0 { ink.colors[c][0] - 128.0f32 } else { ink.colors[c][q] }
         for i in 0..64 { pixels[i] += (color - pixels[i]) * (cell[i].to_f32() / 255.0f32) }
+    }
+}
+
+/// Puts a picture over a component of the block at `x` and `y`, in px.
+@overflow(wrap)
+priv fn blend_picture(shown: Shown, mut pixels: [f32; 64], x: i64, y: i64, q: u64) {
+    let shares: [f32; 3] = if q == 0 { [0.299, 0.587, 0.114] } else if q == 1 { [-0.168736, -0.331264, 0.5] } else { [0.5, -0.418688, -0.081312] }
+    let less: f32 = if q == 0 { 128.0 } else { 0.0 }
+    let (first, last) = (std.num.max(x, shown.left), std.num.min(x + 8, shown.left + shown.wide))
+    for row in std.num.max(y, shown.top)..std.num.min(y + 8, shown.top + shown.tall) {
+        for column in first..last {
+            let at = (((row - shown.top) * shown.wide + column - shown.left) * 4).to_u64()
+            let i = ((row - y) * 8 + column - x).to_u64()
+            let color = shown.pixels[at].to_f32() * shares[0] + shown.pixels[at + 1].to_f32() * shares[1] + shown.pixels[at + 2].to_f32() * shares[2] - less
+            pixels[i] += (color - pixels[i]) * (shown.pixels[at + 3].to_f32() / 255.0f32)
+        }
     }
 }
 

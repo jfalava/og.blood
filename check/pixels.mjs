@@ -1,10 +1,10 @@
 // Compares finished cards with what they should look like, worked out with no regard for speed.
 //   node check/pixels.mjs [how many cards of each template]
 // The reference blurs the mesh pixel by pixel in full precision, puts it behind the art, and has resvg draw the outlines of
-// check/layout.mjs four times larger. What counts as close is how close sharp gets when it writes the reference as JPEG with the same settings.
+// check/layout.mjs four times larger. sharp reads pictures and makes them fit. What counts as close is how close sharp gets when it writes the reference as JPEG with the same settings.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { loadTemplate } from "../wasm/node.mjs";
+import { loadTemplate } from "../wasm/node-pictures.mjs";
 import { outliner } from "./outlines.mjs";
 import { templates } from "./templates.mjs";
 
@@ -78,9 +78,27 @@ const meshOf = (mesh, seed) => {
   };
 };
 
+/** Puts the pictures of a card on its pixels. Every place in the templates here has either a top or a bottom in px. */
+const addPictures = async (plain, { width, height, pictures }, card) => {
+  for (const [name, { left, top, bottom, width: wide, height: tall, radius = 0, fit = "cover" }] of Object.entries(pictures ?? {})) {
+    if (!card[name]) continue;
+    const mask = `<svg xmlns="http://www.w3.org/2000/svg" width="${wide}" height="${tall}"><rect width="${wide}" height="${tall}" rx="${radius}"/></svg>`;
+    const shape = new Resvg(mask).render().pixels;
+    const pixels = await sharp(card[name]).ensureAlpha().resize(wide, tall, { fit, background: "#0000", fastShrinkOnLoad: false }).raw().toBuffer();
+    for (let y = 0; y < tall; y++) {
+      for (let x = 0; x < Math.min(wide, width - left); x++) {
+        const [from, to] = [(y * wide + x) * 4, (((top ?? bottom - tall) + y) * width + left + x) * 3];
+        const cover = (pixels[from + 3] * shape[from + 3]) / 255 ** 2;
+        for (let q = 0; q < 3; q++) plain[to + q] += (pixels[from + q] - plain[to + q]) * cover;
+      }
+    }
+  }
+};
+
 const FINE = 4;
 /** A card as it should be. */
-const reference = ({ width, height, art, mesh, texts }, outlines, seed) => {
+const reference = async (template, card, outlines, seed) => {
+  const { width, height, art, mesh, texts } = template;
   const { black, white } = ArrayBuffer.isView(art) ? { black: art, white: art } : art;
   const behind = mesh && meshOf(mesh, seed);
   const plain = new Float64Array(width * height * 3);
@@ -90,6 +108,7 @@ const reference = ({ width, height, art, mesh, texts }, outlines, seed) => {
       plain[i * 3 + q] = black[i * 4 + q] + (show > 0 ? (behind((i % width) - mesh.x, Math.floor(i / width) - mesh.y, q) * show) / 255 : 0);
     }
   }
+  await addPictures(plain, template, card);
   const paths = Object.entries(texts).map(([name, { color, opacity = 1 }]) => `<path d="${outlines[name].map(([kind, ...points]) => "MLQ"[kind] + points.join(" ")).join("")}" fill="${color}" opacity="${opacity}"/>`);
   // The texts over black and over white tell their color and how much they cover.
   const [dark, bright] = ["#000", "#fff"].map((fill) => {
@@ -123,7 +142,7 @@ for (const { name, template, cards } of templates) {
   const outlines = outliner(name);
   for (const [i, card] of cards.slice(0, Number(process.argv[2] ?? 8)).entries()) {
     const seed = `example.com/${name}/${i}`;
-    const wanted = reference(template, outlines(card), seed);
+    const wanted = await reference(template, card, outlines(card), seed);
     const file = draw(card, seed);
     const { data: pixels, info } = await sharp(file).removeAlpha().raw().toBuffer({ resolveWithObject: true });
     if (info.width !== width || info.height !== height) throw new Error(`${name} is ${info.width} by ${info.height}`);

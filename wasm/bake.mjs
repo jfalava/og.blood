@@ -1,7 +1,7 @@
 // Makes a template: the one file that has everything about a card but what it says. For Node.js and Bun, when a site or package is built.
 // The part of a card that never changes is drawn ahead of time, in the shape og/art.blood reads: blocks without a mesh behind them as
 // finished JPEG, the others as what they do to the mesh, and Huffman tables that suit the template's cards.
-import { loadTemplate } from "./node.mjs";
+import { loadTemplate } from "./node-pictures.mjs";
 
 const YCC = [
   (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b,
@@ -290,24 +290,38 @@ const meshNumbers = (mesh, blocks) => {
   ];
 };
 
-/** The names of the texts, so that each comes after those it is next to. */
-const inOrder = (texts) => {
+/** The names of the texts and pictures, so that each comes after those it is next to. */
+const inOrder = (items) => {
   const [order, open] = [[], new Set()];
   const visit = (name) => {
     if (order.includes(name)) return;
     if (open.has(name)) throw new Error(`og: where ${name} goes depends on itself`);
-    if (!Object.hasOwn(texts, name)) throw new Error(`og: there is no text named ${name}`);
+    if (!Object.hasOwn(items, name)) throw new Error(`og: there is no text or picture named ${name}`);
     open.add(name);
-    for (const side of [texts[name].left, texts[name].top, texts[name].bottom]) if (side?.next !== undefined) visit(side.next);
+    for (const side of [items[name].left, items[name].top, items[name].bottom]) if (side?.next !== undefined) visit(side.next);
     order.push(name);
   };
-  Object.keys(texts).forEach(visit);
+  Object.keys(items).forEach(visit);
   return order;
 };
 
 const share = (words, word = words[0]) => {
   if (!words.includes(word)) throw new Error(`og: ${word} isn't one of ${words.join(", ")}`);
   return words.indexOf(word) / 2;
+};
+
+/** A side of a text or picture, in the order card/template.blood reads it. */
+const sideNumbers = (at, order) => (at === undefined ? [0, 0, 0] : typeof at === "number" ? [1, at, 0] : [2, at.gap ?? 0, order.indexOf(at.next)]);
+
+/** A picture, in the order card/template.blood reads it. */
+const pictureNumbers = (name, { left = 0, top, bottom, width, height, radius = 0 }, order) => {
+  const fail = (problem) => {
+    throw new Error(`og: ${name} ${problem}`);
+  };
+  if ((top === undefined) === (bottom === undefined)) fail("needs either a top or a bottom");
+  for (const size of [width, height]) if (!(Number.isInteger(size) && size > 0)) fail("needs a width and a height in whole px");
+  if (!(radius >= 0)) fail("needs a radius of 0 px or more");
+  return [1, ...[left, top, bottom].flatMap((side) => sideNumbers(side, order)), width, height, radius];
 };
 
 /** A text, in the order card/template.blood reads it. */
@@ -323,10 +337,9 @@ const textNumbers = (name, text, fonts, order) => {
   if (lines !== undefined && !(Number.isInteger(lines) && lines > 0)) fail("needs a whole number of lines");
   const sizes = [size].flat();
   if (sizes.length === 0 || !sizes.every((size) => size > 0)) fail("needs a size");
-  const side = (at) => (at === undefined ? [0, 0, 0] : typeof at === "number" ? [1, at, 0] : [2, at.gap ?? 0, order.indexOf(at.next)]);
   return [
-    fonts.indexOf(font), slack, spacing, leading, ...rgb(color), opacity, lines ?? 1, lines ? 1 : 0,
-    ...side(left), ...side(top), ...side(bottom), width, share(["left", "center", "right"], align), share(["top", "center", "bottom"], vertical),
+    0, fonts.indexOf(font), slack, spacing, leading, ...rgb(color), opacity, lines ?? 1, lines ? 1 : 0,
+    ...[left, top, bottom].flatMap((side) => sideNumbers(side, order)), width, share(["left", "center", "right"], align), share(["top", "center", "bottom"], vertical),
     sizes.length, ...sizes,
   ];
 };
@@ -344,8 +357,8 @@ const samples = (texts, count) => {
 };
 
 /**
- * Where a side of a text is: so many px from the card's left or top, or next to another text, with a gap in px between them. A text that is
- * empty on a card takes no room, and there is no gap to it then.
+ * Where a side of a text or picture is: so many px from the card's left or top, or next to another text or picture, with a gap in px between
+ * them. One that is empty on a card takes no room, and there is no gap to it then.
  * @typedef {number | { next: string, gap?: number }} Side
  */
 
@@ -368,6 +381,19 @@ const samples = (texts, count) => {
  */
 
 /**
+ * The place of a picture that every card has its own of. Pictures go under all texts, and each over those before it.
+ * @typedef {object} Picture
+ * @property {number} width In whole px.
+ * @property {number} height
+ * @property {Side} [left] The card's left side without this.
+ * @property {Side} [top] A picture needs either this or a bottom.
+ * @property {Side} [bottom]
+ * @property {number} [radius] Of its corners, in px. Half of its width makes a circle of a square.
+ * @property {"cover" | "contain"} [fit] What to do with a picture of another shape: `cover`, the default, fills the place and cuts off what is
+ *   too much on two sides. `contain` shows all of it, with the card on two sides of it.
+ */
+
+/**
  * Circles in random places, which depend on a card's seed, behind a blur. Sizes are in px.
  * @typedef {object} Mesh
  * @property {number} x
@@ -386,11 +412,12 @@ const samples = (texts, count) => {
  * @typedef {object} Template
  * @property {number} width In px.
  * @property {number} height
- * @property {Uint8Array | { black: Uint8Array, white: Uint8Array }} art The card without its texts, as RGBA pixels. For a card with a mesh,
+ * @property {Uint8Array | { black: Uint8Array, white: Uint8Array }} art The card without its texts and pictures, as RGBA pixels. For a card with a mesh,
  *   once with black and once with white where the mesh is. The mesh shows through whatever lets both through.
  * @property {Mesh} [mesh]
  * @property {Record<string, Uint8Array>} fonts TrueType fonts by a name of your own.
  * @property {Record<string, Text>} texts By a name of your own, which is what a card has its texts under.
+ * @property {Record<string, Picture>} [pictures] The same. No text can have the name of a picture.
  */
 
 /**
@@ -399,17 +426,26 @@ const samples = (texts, count) => {
  * @param {Template} template
  * @returns {Uint8Array<ArrayBuffer>}
  */
-export const bake = ({ width, height, art, mesh, fonts, texts }) => {
+export const bake = ({ width, height, art, mesh, fonts, texts, pictures = {} }) => {
   for (const size of [width, height]) if (!(Number.isInteger(size) && size > 0 && size < 65536)) throw new Error("og: a card needs a width and a height in whole px");
   const { black, white } = ArrayBuffer.isView(art) ? { black: art, white: art } : art;
   for (const pixels of [black, white]) if (pixels.length !== width * height * 4) throw new Error(`og: the art has to be ${width} by ${height} RGBA pixels`);
-  const [order, names] = [inOrder(texts), Object.keys(fonts)];
-  if (order.filter((name, i) => i === 0 || texts[name].color !== texts[order[i - 1]].color).length > 32) throw new Error("og: the texts change their color more than 32 times");
+  for (const name in texts) if (Object.hasOwn(pictures, name)) throw new Error(`og: there is both a text and a picture named ${name}`);
+  const [order, names] = [inOrder({ ...texts, ...pictures }), Object.keys(fonts)];
+  const colors = order.filter((name) => Object.hasOwn(texts, name)).map((name) => texts[name].color);
+  if (colors.filter((color, i) => color !== colors[i - 1]).length > 31) throw new Error("og: the texts change their color more than 31 times");
   const blocks = readBlocks({ width, height, black, white });
-  const values = Float64Array.from([...meshNumbers(mesh, blocks), names.length, order.length, ...order.flatMap((name) => textNumbers(name, texts[name], names, order))]);
+  const under = Object.keys(pictures).map((name) => order.indexOf(name));
+  const values = Float64Array.from([...meshNumbers(mesh, blocks), names.length, order.length, ...order.flatMap((name) => (Object.hasOwn(texts, name) ? textNumbers(name, texts[name], names, order) : pictureNumbers(name, pictures[name], order))), under.length, ...under]);
   if (values.some((value) => !Number.isFinite(value))) throw new Error("og: a number of the template is missing");
+  // What the loader has to know: the names, and how to read the pictures.
+  const items = order.map((name) => {
+    if (!Object.hasOwn(pictures, name)) return { name };
+    const { width, height, fit } = pictures[name];
+    return { name, picture: { width, height, whole: share(["cover", "contain"], fit) * 2 } };
+  });
   const make = (counts) =>
-    new Uint8Array(pack("og.blood card 1\n", 8, [bakeArt({ width, height }, blocks, counts), values, new TextEncoder().encode(JSON.stringify(order)), ...Object.values(fonts)]));
+    new Uint8Array(pack("og.blood card 2\n", 8, [bakeArt({ width, height }, blocks, counts), values, new TextEncoder().encode(JSON.stringify(items)), ...Object.values(fonts)]));
   // The tables have to suit the template's cards, which take tables to draw. What a card's symbols are doesn't depend on them.
   const counts = [0, 1, 2, 3].map(() => new Array(256).fill(0));
   const draw = loadTemplate(make(counts));

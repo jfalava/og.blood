@@ -1,6 +1,6 @@
 {
   "name": "@jfalava/og",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Draws share cards (OpenGraph images) of your own design in WebAssembly, on Cloudflare Workers, Node.js and Bun. Written in Blood.",
   "keywords": [
     "og-image",
@@ -23,6 +23,11 @@
       "workerd": "./worker.mjs",
       "default": "./node.mjs"
     },
+    "./pictures": {
+      "types": "./pictures.d.mts",
+      "workerd": "./worker-pictures.mjs",
+      "default": "./node-pictures.mjs"
+    },
     "./bake": {
       "types": "./bake.d.mts",
       "default": "./bake.mjs"
@@ -36,7 +41,13 @@
     "draw.d.mts",
     "index.d.mts",
     "node.mjs",
+    "node-pictures.mjs",
+    "picture.mjs",
+    "picture.d.mts",
+    "pictures.d.mts",
+    "picture.wasm",
     "worker.mjs",
+    "worker-pictures.mjs",
     "og.wasm",
     "NOTICE"
   ],
