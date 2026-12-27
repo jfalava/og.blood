@@ -13,7 +13,7 @@ pub fn Template.draw(template: Template, card: Card) -> Vec<u8> {
         let .Text(spot) = template.items[i] else { continue }
         if glyphs[i].len() == 0 { continue }
         ink.add_color(spot.color)
-        ink.draw(template.fonts[spot.font], glyphs[i], spot.opacity)
+        ink.draw(template.fonts, glyphs[i], spot.opacity)
     }
     template.art.draw(og.blur_blobs(template.light, template.mesh, blobs(template.circles, card.seed)), ink)
 }

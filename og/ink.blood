@@ -82,8 +82,8 @@ priv fn round_corners(mut pixels: [u8], wide: u64, tall: u64, radius: f64) {
 }
 
 /// Draws glyphs in the color that was added last, as strong as `opacity`, which goes up to 1.
-pub fn Ink.draw(mut ink: Ink, font: Font, placed: [Placed], opacity: f32) {
-    for p in placed { draw_glyph(mut ink, font, p, opacity * 255.0) }
+pub fn Ink.draw(mut ink: Ink, fonts: [Font], placed: [Placed], opacity: f32) {
+    for p in placed { draw_glyph(mut ink, fonts[p.face.to_u64()], p, opacity * 255.0) }
 }
 
 @overflow(wrap)

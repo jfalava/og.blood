@@ -38,6 +38,11 @@ export const fonts = {
   bold: font("open-sans/700Bold/OpenSans_700Bold"),
   serif: font("playfair-display/700Bold/PlayfairDisplay_700Bold"),
 };
+/** One draws ideographs as in Japanese, and the other as in Chinese. */
+const eastern = {
+  ja: font("dotgothic16/400Regular/DotGothic16_400Regular"),
+  zh: font("zcool-xiaowei/400Regular/ZCOOLXiaoWei_400Regular"),
+};
 
 const svg = (width: number, height: number, content: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${content}</svg>`;
@@ -55,6 +60,12 @@ const box = (style: Style, children: string | (Element | undefined)[]): Element 
   type: "div",
   props: { style: { display: "flex", ...style }, children },
 });
+/** What check/layout.ts calls a font for Satori where it comes after another one. */
+export const after = (name: string, first: string) => `${name} after ${first}`;
+export const familyOf = (font: string | string[]) => {
+  const [first = "", ...others] = [font].flat();
+  return [first, ...others.map((name) => after(name, first))].join();
+};
 export const textOf = ({ texts }: Template, name: string) => {
   const text = texts[name];
   if (!text) {
@@ -80,7 +91,7 @@ const text = (template: Template, card: Card, name: string, sized?: number) => {
     align = "left",
   } = textOf(template, name);
   const style = {
-    fontFamily: font,
+    fontFamily: familyOf(font),
     fontSize: sized ?? nth([size].flat(), 0),
     letterSpacing: `${spacing}em`,
     color,
@@ -320,6 +331,52 @@ const profile: Template = {
     logo: { left: 60, bottom: 110, width: 150, height: 60, fit: "contain" },
   },
 };
+const article: Template = {
+  width: 1200,
+  height: 630,
+  art: pixels(
+    svg(
+      1200,
+      630,
+      `<rect width="1200" height="630" fill="#f3efe6"/><rect x="900" width="300" height="630" fill="#20303c"/>`,
+    ),
+  ),
+  fonts: { ...fonts, ...eastern },
+  texts: {
+    title: {
+      font: ["serif", "ja"],
+      size: [100, 84, 68, 52, 40],
+      leading: 1.2,
+      color: "#1b1924",
+      lines: 3,
+      left: 64,
+      top: 60,
+      width: 760,
+    },
+    chinese: {
+      font: ["serif", "zh"],
+      size: 44,
+      leading: 1.3,
+      color: "#20303c",
+      lines: 2,
+      left: 64,
+      top: { next: "title", gap: 20 },
+      width: 760,
+    },
+    summary: {
+      font: ["text", "ja", "zh"],
+      size: 26,
+      spacing: 0.02,
+      leading: 1.5,
+      color: "#51606b",
+      lines: 3,
+      left: 64,
+      top: { next: "chinese", gap: 20 },
+      width: 760,
+    },
+    address: { font: ["bold", "ja"], size: 20, color: "#8a8f94", left: 64, bottom: 600 },
+  },
+};
 const drawing = (width: number, height: number, content: string) =>
   sharp(new Resvg(svg(width, height, content)).render().asPng());
 const [scene, face, sign] = [
@@ -366,6 +423,19 @@ const random = (n: number) => {
 };
 const sentence = (n: number) =>
   Array.from({ length: n }, () => nth(words, random(words.length))).join(" ");
+/** Phrases that lines can break within, for others with spaces between some of them. Each font has all characters of its own. */
+const japanese =
+  "潮が残して いったもの、 「海辺の 三つの冬」。 ゲーム キャラクター、 ちょっと 待って！？ （第3回） ＡＢＣ１２３ Type-safe AV fi/fl Ångström 2026年".split(
+    " ",
+  );
+const chinese =
+  "设定 资料集： 《画廊》 角色， 然后走了。 潮水留下的东西 “三个冬天”、 （第3卷） Type-safe AV fi/fl 2026年 你好！".split(
+    " ",
+  );
+const mixed = (n: number, phrases: string[]) =>
+  Array.from({ length: n }, () => nth(phrases, random(phrases.length)) + (random(5) ? "" : " "))
+    .join("")
+    .trim();
 const many = (count: number, first: Card[], card: (i: number) => Card) => [
   ...first,
   ...Array.from({ length: count }, (_, i) => card(i)),
@@ -532,6 +602,42 @@ export const templates: Case[] = [
         ]),
         box({ position: "absolute", left: 60, top: 410 }, [text(profile, card, "about")]),
         box({ position: "absolute", left: 660, bottom: 15 }, [text(profile, card, "credit")]),
+      ]),
+  },
+  {
+    name: "article",
+    template: article,
+    cards: many(
+      40,
+      [
+        {
+          title: "潮が残していったもの",
+          chinese: "潮水留下的东西：海边的三个冬天",
+          summary:
+            "毎年少しずつ内陸へ動いていく浜辺で過ごした三つの冬と、それを数える人たち。Three winters on a beach.",
+          address: "example.com/浜辺",
+        },
+        {
+          title: "Satuyaの「リファレンス」ガイド",
+          chinese: "角色设定资料集，第3卷！",
+          summary: "ゲームのキャラクター設定資料集。",
+        },
+      ],
+      (i) => ({
+        title: mixed(1 + (i % 14), japanese),
+        chinese: i % 4 ? mixed(1 + (i % 11), chinese) : "",
+        summary: i % 5 ? mixed(1 + random(24), [...japanese, ...chinese]) : "",
+        address: `example.com/${mixed(1, japanese)}`,
+      }),
+    ),
+    satori: (card, size) =>
+      box({ width: 1200, height: 630, position: "relative" }, [
+        box({ position: "absolute", left: 64, top: 60, flexDirection: "column", gap: 20 }, [
+          text(article, card, "title", size),
+          text(article, card, "chinese"),
+          text(article, card, "summary"),
+        ]),
+        box({ position: "absolute", left: 64, bottom: 30 }, [text(article, card, "address")]),
       ]),
   },
 ];

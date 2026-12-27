@@ -61,19 +61,18 @@ priv fn place_picture(frame: Frame, empty: bool, taken: [Taken]) -> Taken {
 }
 
 pub fn Template.place_text(template: Template, spot: Spot, said: str, taken: [Taken], mut placed: Vec<og.Placed>) -> Taken {
-    let font: og.Font = template.fonts[spot.font]
-    let words = og.collapse_spaces(og.without_emoji(said, font))
+    let words = og.collapse_spaces(og.without_emoji(said, template.fonts, spot.fonts))
     let (left, top, bottom) = sides(spot.left, spot.top, spot.bottom, taken)
     if words.len() == 0 { return Taken { left, right: left, top, bottom, empty: true } }
-    let text = og.Text.new(font, words, spot.spacing != 0.0)
+    let text = og.Text.new(template.fonts, spot.fonts, words, spot.spacing != 0.0)
     let width = if !spot.wraps { std.f64.INFINITY } else if spot.width > 0.0 { spot.width } else { template.art.width.to_f64() - left }
-    let style = at_size(spot, pick_size(spot, text, font, width))
-    let (count, widest) = text.measure(font, style, width)
+    let style = at_size(spot, pick_size(spot, text, template.fonts, width))
+    let (count, widest) = text.measure(style, width)
     if !spot.wraps { width = widest }
-    let height = std.num.min(count, spot.lines).to_f64() * og.line_height(font, style)
+    let height = std.num.min(count, spot.lines).to_f64() * og.line_height(template.fonts[spot.fonts[0]], style)
     if spot.top.kind is .Free { top = bottom - height }
     else if !(spot.bottom.kind is .Free) { top = og.round_layout(top + (bottom - top - height) * spot.down) }
-    text.place(font, style, left, top, width, spot.across, if spot.wraps { spot.lines } else { ANY_LINES }, mut placed)
+    text.place(template.fonts, style, left, top, width, spot.across, if spot.wraps { spot.lines } else { ANY_LINES }, mut placed)
     let start = left + (width - widest) * spot.across
     Taken { left: start, right: start + widest, top, bottom: top + height, empty: false }
 }
@@ -92,12 +91,12 @@ priv fn at_size(spot: Spot, size: f64) -> og.Style {
 }
 
 /// The first size at which every word fits on a line and all of them on as many lines as there are, or the last one.
-priv fn pick_size(spot: Spot, text: og.Text, font: og.Font, width: f64) -> f64 {
+priv fn pick_size(spot: Spot, text: og.Text, fonts: [og.Font], width: f64) -> f64 {
     let last = spot.sizes[spot.sizes.len() - 1]
     if spot.sizes.len() == 1 { return last }
-    let widest = text.widest_word(font, at_size(spot, 100.0)) / 100.0
+    let widest = text.widest_word(fonts, at_size(spot, 100.0)) / 100.0
     for size in spot.sizes {
-        if widest * size <= width - spot.slack && text.measure(font, at_size(spot, size), width).0 <= spot.lines { return size }
+        if widest * size <= width - spot.slack && text.measure(at_size(spot, size), width).0 <= spot.lines { return size }
     }
     last
 }

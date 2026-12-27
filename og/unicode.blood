@@ -24,9 +24,18 @@ priv fn properties(code: u32) -> u32 {
 priv fn line_class(code: u32) -> u32 { properties(code) & 63 }
 priv fn word_class(code: u32) -> u32 { (properties(code) >> 7) & 15 }
 priv fn is_pictograph(code: u32) -> bool { properties(code) & 64 != 0 }
-/// Whether a character changes the one before it, such as an accent. Controls have the same class for lines.
-priv fn is_mark(code: u32) -> bool { (code >= 0x300 && code < 0x370) || code >= 0x370 && !(code >= 0x200b && code <= 0x206f) && code < 0xe0000 && line_class(code) == COMBINING }
-priv fn combining_class(code: u32) -> u8 { if code >= 0x300 && code < 0x370 { MARKS[code - 0x300] } else if code >= 0x483 && code < 0x488 { 230 } else { 0 } }
+/// Whether a character changes the one before it, such as an accent. Controls have the same class for lines, and so does the lower half
+/// of the vertical repeat mark, U+3035.
+priv fn is_mark(code: u32) -> bool { (code >= 0x300 && code < 0x370) || code >= 0x370 && !(code >= 0x200b && code <= 0x206f) && code != 0x3035 && code < 0xe0000 && line_class(code) == COMBINING }
+priv fn combining_class(code: u32) -> u8 {
+    if code >= 0x300 && code < 0x370 { MARKS[code - 0x300] } else if code >= 0x483 && code < 0x488 { 230 } else if code == 0x3099 || code == 0x309a { 8 }
+    else if code >= 0x302a && code < 0x3030 { b"\xda\xe4\xe8\xde\xe0\xe0"[code - 0x302a] } else { 0 }
+}
+
+/// Whether a character is written without spaces around it: kana, ideographs, and the punctuation and full-width forms that go with them.
+priv fn is_ideographic(code: u32) -> bool {
+    code >= 0x2e80 && (code < 0xa000 || (code >= 0xf900 && code < 0xfb00) || (code >= 0xfe30 && code < 0xfe50) || (code >= 0xff00 && code < 0xfff0) || (code >= 0x20000 && code < 0x40000))
+}
 
 /// Characters that fonts may draw but text never shows.
 priv fn is_hidden(code: u32) -> bool {
@@ -132,17 +141,22 @@ priv fn in_letters(class: u32) -> bool { class == W_QUOTE || class == W_BOTH || 
 priv fn in_numbers(class: u32) -> bool { class == W_QUOTE || class == W_BOTH || class == W_IN_NUMBERS }
 
 /// `text` without emoji: pictographs, flags, skin tones and what turns characters into emoji, and the joiner after any of them.
-/// Pictographs that `font` draws as text stay, such as ©.
-pub fn without_emoji(text: str, font: Font) -> str {
+/// Pictographs that one of the `faces` of `fonts` draws as text stay, such as ©.
+pub fn without_emoji(text: str, fonts: [Font], faces: [u64]) -> str {
     let out = ""
     let cut = false
     for c in text.chars() {
         if cut && c == 0x200d { cut = false; continue }
-        cut = c >= 0xa9 && ((is_pictograph(c) && font.glyph(c + 0) == 0) || (c >= 0x1f1e6 && c <= 0x1f1ff) || (c >= 0x1f3fb && c <= 0x1f3ff)
+        cut = c >= 0xa9 && ((is_pictograph(c) && !is_drawn(c + 0, fonts, faces)) || (c >= 0x1f1e6 && c <= 0x1f1ff) || (c >= 0x1f3fb && c <= 0x1f3ff)
             || c == 0xfe0e || c == 0xfe0f || c == 0x20e3 || (c >= 0xe0020 && c <= 0xe007f))
         if !cut { out.push_char(c) }
     }
     out
+}
+
+priv fn is_drawn(code: u32, fonts: [Font], faces: [u64]) -> bool {
+    for f in faces { if fonts[f].glyph(code) > 0 { return true } }
+    false
 }
 
 /// `text` with every run of spaces and line ends as one space, and none around it. Spaces that no line can end at stay.

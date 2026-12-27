@@ -29,6 +29,7 @@ const KEEP = 16 * 1024 * 1024;
 export type DrawPictures = (
   card: Record<string, string | BufferSource | undefined>,
   seed?: string,
+  fonts?: Record<string, BufferSource | undefined>,
 ) => Uint8Array<ArrayBuffer>;
 
 /** The room for a picture on a card. `whole` is 1 for a picture that is shown whole, and 0 for one that fills the room. */

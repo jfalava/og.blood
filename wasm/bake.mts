@@ -2,7 +2,7 @@
 // The part of a card that never changes is drawn ahead of time, in the shape og/art.blood reads: blocks without a mesh behind them as
 // finished JPEG, the others as what they do to the mesh, and Huffman tables that suit the template's cards.
 import { nth } from "./draw.mts";
-import type { Item } from "./draw.mts";
+import type { Contents, Item } from "./draw.mts";
 import { loadTemplate } from "./node-pictures.mts";
 
 /** 8 by 8 pixels of the art, by its kind. `colors` is luma and both of chroma. The rest is about the mesh, and empty where it doesn't count. */
@@ -583,7 +583,12 @@ const pictureNumbers = (
 };
 
 /** A text, in the order card/template.blood reads it. */
-const textNumbers = (name: string, text: Text, fonts: string[], order: string[]) => {
+const textNumbers = (
+  name: string,
+  text: Text,
+  fonts: { baked: string[]; brought: string[] },
+  order: string[],
+) => {
   const {
     font,
     size,
@@ -603,8 +608,15 @@ const textNumbers = (name: string, text: Text, fonts: string[], order: string[])
   const fail = (problem: string) => {
     throw new Error(`og: ${name} ${problem}`);
   };
-  if (!fonts.includes(font)) {
-    fail(`has the font ${font}, which isn't one of ${fonts.join(", ")}`);
+  const names = [font].flat();
+  const known = [...fonts.baked, ...fonts.brought];
+  for (const one of names) {
+    if (!known.includes(one)) {
+      fail(`has the font ${one}, which isn't one of ${known.join(", ")}`);
+    }
+  }
+  if (!fonts.baked.includes(names[0] ?? "")) {
+    fail("needs a first font that is in the template, as the height of its lines depends on that");
   }
   if (top === undefined && bottom === undefined) {
     fail("needs a top or a bottom");
@@ -624,7 +636,6 @@ const textNumbers = (name: string, text: Text, fonts: string[], order: string[])
   }
   return [
     0,
-    fonts.indexOf(font),
     slack,
     spacing,
     leading,
@@ -638,6 +649,8 @@ const textNumbers = (name: string, text: Text, fonts: string[], order: string[])
     share(["top", "center", "bottom"], vertical),
     sizes.length,
     ...sizes,
+    names.length,
+    ...names.map((one) => known.indexOf(one)),
   ];
 };
 
@@ -671,8 +684,8 @@ const samples = (texts: Record<string, Text>, count: number) => {
 export type Side = number | { next: string; gap?: number };
 
 export interface Text {
-  /** The name of one of the template's fonts. */
-  font: string;
+  /** The name of one of the template's fonts. Of a list, each character is in the first font that has it. */
+  font: string | string[];
   /** In px. Of a list, the first size at which the text fits in its lines, or the last one. */
   size: number | number[];
   /** Such as `#1b1924`. */
@@ -750,6 +763,11 @@ export interface Template {
   mesh?: Mesh;
   /** TrueType fonts by a name of your own. */
   fonts: Record<string, Uint8Array>;
+  /**
+   * Names for fonts that each card brings itself, such as one with only the Japanese or Chinese characters of its texts. They go after one of
+   * `fonts` in the `font` of a text.
+   */
+  cardFonts?: string[];
   /** By a name of your own, which is what a card has its texts under. */
   texts: Record<string, Text>;
   /** The same. No text can have the name of a picture. */
@@ -763,6 +781,7 @@ export const bake = ({
   art,
   mesh,
   fonts,
+  cardFonts = [],
   texts,
   pictures = {},
 }: Template): Uint8Array<ArrayBuffer> => {
@@ -782,7 +801,19 @@ export const bake = ({
       throw new Error(`og: there is both a text and a picture named ${name}`);
     }
   }
-  const [order, names] = [inOrder({ ...texts, ...pictures }), Object.keys(fonts)];
+  for (const [name, [a, b, c, d]] of Object.entries(fonts)) {
+    // OpenType fonts with PostScript outlines start with OTTO, and web fonts with wOFF or wOF2.
+    if (a !== 0 || b !== 1 || c !== 0 || d !== 0) {
+      throw new Error(`og: the font ${name} isn't a TrueType font`);
+    }
+  }
+  for (const name of cardFonts) {
+    if (Object.hasOwn(fonts, name)) {
+      throw new Error(`og: the font ${name} is both in the template and from cards`);
+    }
+  }
+  const order = inOrder({ ...texts, ...pictures });
+  const names = { baked: Object.keys(fonts), brought: cardFonts };
   const colors = order.flatMap((name) => own(texts, name)?.color ?? []);
   if (colors.filter((color, i) => color !== colors[i - 1]).length > 31) {
     throw new Error("og: the texts change their color more than 31 times");
@@ -791,7 +822,8 @@ export const bake = ({
   const under = Object.keys(pictures).map((name) => order.indexOf(name));
   const values = Float64Array.from([
     ...meshNumbers(mesh, blocks),
-    names.length,
+    names.baked.length,
+    cardFonts.length,
     order.length,
     ...order.flatMap((name) => {
       const [text, picture] = [own(texts, name), own(pictures, name)];
@@ -814,12 +846,13 @@ export const bake = ({
     const { width, height, fit } = picture;
     return { name, picture: { width, height, whole: share(["cover", "contain"], fit) * 2 } };
   });
+  const contents: Contents = { items, fonts: cardFonts };
   const make = (counts: number[][]) =>
     new Uint8Array(
-      pack("og.blood card 2\n", 8, [
+      pack("og.blood card 3\n", 8, [
         bakeArt({ width, height }, blocks, counts),
         values,
-        new TextEncoder().encode(JSON.stringify(items)),
+        new TextEncoder().encode(JSON.stringify(contents)),
         ...Object.values(fonts),
       ]),
     );

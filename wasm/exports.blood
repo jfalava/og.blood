@@ -16,3 +16,9 @@ pub fn c_draw(template: u64, fields: [u8], ends: [u32], mut out: [u8]) -> u32 {
     if file.len() <= out.len() { let _ = std.slice.copy_from<u8>(mut out[0..file.len()], file) }
     file.len().to_u32()
 }
+
+/// Sets a font that cards bring themselves, which stays until the next one. Returns whether it can be read.
+@export("og_font")
+pub fn c_font(template: u64, which: u32, file: [u8]) -> u32 {
+    std.hot.with_box_mut<og.card.Template, u32>(template, { mut t => try { t.set_font(which.to_u64(), file)?; 1 } catch { og.Error.Malformed => 0 } })
+}

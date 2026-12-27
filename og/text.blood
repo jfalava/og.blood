@@ -1,8 +1,10 @@
 /// Breaks text into lines and places its glyphs the way Satori does, so that a card looks the same as with that.
 namespace og
 
-/// A text in one font, shaped once for any size.
+/// A text, shaped once for any size. The functions for it take the same `fonts` as `Text.new`.
 pub struct Text {
+    /// Its fonts, by their places. The height of lines only depends on the first.
+    priv faces: Vec<u64>
     priv line: Line
     priv glyphs: Vec<Glyph>
     priv words: Vec<Word>
@@ -21,10 +23,10 @@ priv struct Word {
     bare: Extent
 }
 
-/// How far some glyphs reach: their advances in font units, and how many times there is letter spacing.
+/// How far some glyphs reach: their advances in ems, and how many times there is letter spacing.
 @derive(Copy)
 priv struct Extent {
-    advance: i32 = 0
+    advance: f64 = 0.0
     gaps: u32 = 0
 }
 
@@ -39,6 +41,8 @@ pub struct Style {
 /// A glyph on the card. `x` and `y` are its origin on the baseline.
 @derive(Copy)
 pub struct Placed {
+    /// Which font it is from.
+    pub face: u32
     pub glyph: u32
     pub size: f32
     pub x: f32
@@ -63,31 +67,36 @@ priv fn ceil_layout(x: f64) -> f64 { std.f64.ceil(x * 64.0) / 64.0 }
 priv const FIXED_SPACE: u32 = 0xa0
 priv fn is_space(code: u32) -> bool { code == ' ' || code == FIXED_SPACE || code == 0x1680 || (code >= 0x2000 && code <= 0x200a) || code == 0x202f || code == 0x205f || code == 0x3000 || code == 0xfeff }
 
-priv fn extent(glyphs: [Glyph]) -> Extent {
+priv fn extent(glyphs: [Glyph], fonts: [Font]) -> Extent {
     let out = Extent {}
+    let units: i32 = 0
     for i in 0..glyphs.len() {
-        out.advance += glyphs[i].advance
+        units += glyphs[i].advance
+        if i + 1 == glyphs.len() || glyphs[i + 1].face != glyphs[i].face {
+            out.advance += units.to_f64() / fonts[glyphs[i].face.to_u64()].units
+            units = 0
+        }
         if i + 1 == glyphs.len() || glyphs[i + 1].from != glyphs[i].from { out.gaps += 1 }
     }
     out
 }
 
-priv fn width_of(e: Extent, font: Font, style: Style) -> f64 {
-    e.advance.to_f64() / font.units * style.size + style.spacing * style.size * e.gaps.to_f64()
+priv fn width_of(e: Extent, style: Style) -> f64 {
+    e.advance * style.size + style.spacing * style.size * e.gaps.to_f64()
 }
 
-/// Shapes `text`. `spaced` is whether it will have letter spacing, which turns off ligatures.
-pub fn Text.new(font: Font, text: str, spaced: bool) -> Text {
-    let out = Text { line: Line.from_text(text), glyphs: [], words: [], spaced }
+/// Shapes `text` in the `faces` of `fonts`. `spaced` is whether it will have letter spacing, which turns off ligatures.
+pub fn Text.new(fonts: [Font], faces: [u64], text: str, spaced: bool) -> Text {
+    let out = Text { faces: faces.to_vec(), line: Line.from_text(text), glyphs: [], words: [], spaced }
     let end = out.line.codes.len()
     let from: u64 = 0
     while from < end {
         let to = next_break(out.line.codes, from, end)
-        let glyphs = font.shape(out.line.codes, from, to, spaced)
+        let glyphs = shape_in(fonts, faces, out.line.codes, from, to, spaced)
         let shown = to
         while shown > from && is_space(out.line.codes[shown - 1]) { shown -= 1 }
-        let all = extent(glyphs)
-        let bare = if shown == to { all } else { extent(font.shape(out.line.codes, from, shown, spaced)) }
+        let all = extent(glyphs, fonts)
+        let bare = if shown == to { all } else { extent(shape_in(fonts, faces, out.line.codes, from, shown, spaced), fonts) }
         let first = out.glyphs.len()
         out.words.push(Word { from, to, first, last: first + glyphs.len(), all, bare })
         out.glyphs.append_copy(glyphs)
@@ -96,15 +105,18 @@ pub fn Text.new(font: Font, text: str, spaced: bool) -> Text {
     out
 }
 
+/// How wide a part of the text is by itself.
+priv fn Text.width(text: Text, fonts: [Font], style: Style, from: u64, to: u64) -> f64 { width_of(extent(shape_in(fonts, text.faces, text.line.codes, from, to, text.spaced), fonts), style) }
+
 /// Fills lines of `width`, up to one more than `limit`, which then only tells that there is more text.
-priv fn Text.rows(text: Text, font: Font, style: Style, width: f64, limit: u64) -> Vec<Row> {
+priv fn Text.rows(text: Text, style: Style, width: f64, limit: u64) -> Vec<Row> {
     let rows: Vec<Row> = []
     let first: u64 = 0
     let current = 0.0
     let spaces = 0.0
     for i in 0..text.words.len() {
-        let w = width_of(text.words[i].all, font, style)
-        let ending = w - width_of(text.words[i].bare, font, style)
+        let w = width_of(text.words[i].all, style)
+        let ending = w - width_of(text.words[i].bare, style)
         if i > 0 && current + w > width + ending {
             rows.push(Row { first, last: i, width: current - spaces })
             if rows.len() == limit { rows.push(Row { first: i, last: i, width: 0.0 }); return rows }
@@ -119,22 +131,25 @@ priv fn Text.rows(text: Text, font: Font, style: Style, width: f64, limit: u64) 
 }
 
 /// How many lines the text takes in a box of `width`, and how wide the widest one is.
-pub fn Text.measure(text: Text, font: Font, style: Style, width: f64) -> (u64, f64) {
-    let rows = text.rows(font, style, width, std.u64.MAX)
+pub fn Text.measure(text: Text, style: Style, width: f64) -> (u64, f64) {
+    let rows = text.rows(style, width, std.u64.MAX)
     let widest = 0.0
     for row in rows { widest = std.f64.max(widest, row.width) }
     (rows.len(), ceil_layout(widest))
 }
 
-/// The width of the widest part between two spaces.
-pub fn Text.widest_word(text: Text, font: Font, style: Style) -> f64 {
+/// The width of the widest part between two spaces. Next to Japanese and Chinese characters, parts end wherever a line can.
+pub fn Text.widest_word(text: Text, fonts: [Font], style: Style) -> f64 {
     let codes: [u32] = text.line.codes
     let widest = 0.0
     let from: u64 = 0
+    let word: u64 = 0
     for i in 0..codes.len() + 1 {
-        if i < codes.len() && codes[i] != ' ' { continue }
-        if i > from { widest = std.f64.max(widest, width_of(extent(font.shape(codes, from, i, text.spaced)), font, style)) }
-        from = i + 1
+        if i < codes.len() && i == text.words[word].to { word += 1 }
+        let space = i == codes.len() || codes[i] == ' '
+        if !space && (i == 0 || i != text.words[word].from || !(is_ideographic(codes[i - 1]) || is_ideographic(codes[i]))) { continue }
+        if i > from { widest = std.f64.max(widest, text.width(fonts, style, from, i)) }
+        from = if space { i + 1 } else { i }
     }
     ceil_layout(widest)
 }
@@ -153,16 +168,17 @@ priv fn baseline(font: Font, style: Style) -> f64 {
 
 /// Adds the glyphs of the text in a box of `width`, which starts at `left` and `top`, to `out`. `across` is where lines go in it, from
 /// 0 for the left to 1 for the right. After `limit` lines the rest of the text becomes an ellipsis.
-pub fn Text.place(text: Text, font: Font, style: Style, left: f64, top: f64, width: f64, across: f64, limit: u64, mut out: Vec<Placed>) {
+pub fn Text.place(text: Text, fonts: [Font], style: Style, left: f64, top: f64, width: f64, across: f64, limit: u64, mut out: Vec<Placed>) {
     let codes: [u32] = text.line.codes
-    let rows = text.rows(font, style, width, limit)
+    let font: Font = fonts[text.faces[0]]
+    let rows = text.rows(style, width, limit)
     for r in 0..rows.len() {
         if r == limit { return }
         let row = rows[r]
         let y = round(top + r.to_f64() * line_height(font, style) + baseline(font, style))
         let more = r + 1 < rows.len()
         let cut = r + 1 == limit && (more || row.width > width)
-        let dots = if cut { width_of(extent(font.shape([ELLIPSIS], 0, 1, text.spaced)), font, style) } else { 0.0 }
+        let dots = if cut { width_of(extent(shape_in(fonts, text.faces, [ELLIPSIS], 0, 1, text.spaced), fonts), style) } else { 0.0 }
         // How wide a cut line gets only shows at its end, so that one moves then.
         let shift = if cut { 0.0 } else { (width - row.width) * across }
         let current = 0.0
@@ -171,7 +187,7 @@ pub fn Text.place(text: Text, font: Font, style: Style, left: f64, top: f64, wid
         let run: Option<(u64, f64)> = .None
         for i in row.first..row.last {
             let word = text.words[i]
-            let w = width_of(word.all, font, style)
+            let w = width_of(word.all, style)
             current += w
             let x = current - w
             // Each part of a word is measured alone, which only shows where a part can't be drawn with the one before it.
@@ -179,24 +195,24 @@ pub fn Text.place(text: Text, font: Font, style: Style, left: f64, top: f64, wid
             let at = word.from
             while at < word.to {
                 let end = if apart { next_part(codes, at, word.to) } else { word.to }
-                let part = if apart { width_of(extent(font.shape(codes, at, end, text.spaced)), font, style) } else { w }
+                let part = if apart { text.width(fonts, style, at, end) } else { w }
                 // Satori puts words at whole pixels as soon as there are two lines, or one that isn't on the left.
                 let offset = if rows.len() > 1 || across != 0.0 { round(x + shift) } else { x }
                 let (start, from) = run ?? (at, offset)
                 let last = end == word.to && i + 1 == row.last
                 if cut && (offset + part + dots > width || (last && more)) {
-                    let kept = text.fitting(font, style, at, end, width - dots - offset, x > 0.0)
+                    let kept = text.fitting(fonts, style, at, end, width - dots - offset, x > 0.0)
                     let shown = codes[start..kept].to_vec()
                     shown.push(ELLIPSIS)
-                    add_run(font.shape(shown, 0, shown.len(), text.spaced), font, style, left + from, y, mut out)
-                    let end = offset + width_of(extent(font.shape(codes, at, kept, text.spaced)), font, style) + dots
+                    add_run(shape_in(fonts, text.faces, shown, 0, shown.len(), text.spaced), fonts, style, left + from, y, mut out)
+                    let end = offset + text.width(fonts, style, at, kept) + dots
                     let left_over = round((width - end) * across).to_f32()
                     if left_over != 0.0 { for i in first..out.len() { out[i].x += left_over } }
                     return
                 }
                 if (codes[end - 1] == ' ' && (end == at + 1 || !apart)) || last {
-                    if start == word.from && end == word.to { add_run(text.glyphs[word.first..word.last], font, style, left + from, y, mut out) }
-                    else { add_run(font.shape(codes, start, end, text.spaced), font, style, left + from, y, mut out) }
+                    if start == word.from && end == word.to { add_run(text.glyphs[word.first..word.last], fonts, style, left + from, y, mut out) }
+                    else { add_run(shape_in(fonts, text.faces, codes, start, end, text.spaced), fonts, style, left + from, y, mut out) }
                     run = .None
                 } else { run = .Some((start, from)) }
                 x += part
@@ -223,26 +239,26 @@ priv fn next_part(codes: [u32], from: u64, to: u64) -> u64 {
 }
 
 /// How many characters of a part fit in `room`, without spaces at the end. If `any` is false, the first one always does.
-priv fn Text.fitting(text: Text, font: Font, style: Style, from: u64, to: u64, room: f64, any: bool) -> u64 {
+priv fn Text.fitting(text: Text, fonts: [Font], style: Style, from: u64, to: u64, room: f64, any: bool) -> u64 {
     let end = to
     while end > from && is_space(text.line.codes[end - 1]) { end -= 1 }
     let kept = from
     while kept < end {
         let next = kept + 1
         while next < end && !text.line.heads[next] { next += 1 }
-        let w = width_of(extent(font.shape(text.line.codes, from, next, text.spaced)), font, style)
+        let w = text.width(fonts, style, from, next)
         if (kept > from || any) && w > room { return kept }
         kept = next
     }
     kept
 }
 
-priv fn add_run(glyphs: [Glyph], font: Font, style: Style, left: f64, y: f64, mut out: Vec<Placed>) {
-    let scale = style.size / font.units
+priv fn add_run(glyphs: [Glyph], fonts: [Font], style: Style, left: f64, y: f64, mut out: Vec<Placed>) {
     let x = left
     for i in 0..glyphs.len() {
         let g = glyphs[i]
-        if !g.hidden { out.push(Placed { glyph: g.id, size: style.size.to_f32(), x: (x + g.dx.to_f64() * scale).to_f32(), y: (y - g.dy.to_f64() * scale).to_f32() }) }
+        let scale = style.size / fonts[g.face.to_u64()].units
+        if !g.hidden { out.push(Placed { face: g.face, glyph: g.id, size: style.size.to_f32(), x: (x + g.dx.to_f64() * scale).to_f32(), y: (y - g.dy.to_f64() * scale).to_f32() }) }
         x += g.advance.to_f64() * scale
         if i + 1 == glyphs.len() || glyphs[i + 1].from != g.from { x += style.spacing * style.size }
     }

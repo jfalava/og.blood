@@ -7,6 +7,8 @@ pub struct Glyph {
     pub id: u32
     /// The first character it stands for. Glyphs with the same one belong together, and get letter spacing once.
     pub from: u32
+    /// Which font it is from.
+    pub face: u32 = 0
     pub advance: i32 = 0
     pub dx: i32 = 0
     pub dy: i32 = 0
@@ -159,7 +161,7 @@ priv fn class_of(b: [u8], at: u64, glyph: u32) -> u64 {
 }
 
 /// The rules for each script that this can shape, and those for all others.
-priv const SCRIPTS: [[u8; 4]; 4] = [b"latn", b"grek", b"cyrl", b"DFLT"]
+priv const SCRIPTS: [[u8; 4]; 6] = [b"latn", b"grek", b"cyrl", b"DFLT", b"kana", b"hani"]
 
 /// Which of `SCRIPTS` a text is in, by its first letter.
 priv fn script_of(codes: [u32]) -> u64 {
@@ -171,13 +173,45 @@ priv fn script_of(codes: [u32]) -> u64 {
         if (c >= 0x1d00 && c < 0x1dc0) || (c >= 0x1e00 && c < 0x1f00) || (c >= 0x2c60 && c < 0x2c80) || (c >= 0xa722 && c < 0xa800) || (c >= 0xab30 && c < 0xab70) || (c >= 0xfb00 && c < 0xfb07) { return 0 }
         if c == 0x2071 || c == 0x207f || (c >= 0x2090 && c < 0x209d) || c == 0x212a || c == 0x212b || c == 0x2132 || c == 0x214e || (c >= 0x2160 && c < 0x2189) { return 0 }
         if c == 0x2126 { return 1 }
-        if (c >= 0x530 && c < 0x1c80) || (c >= 0x2e80 && c < 0x3000) || (c >= 0x3041 && c < 0xa640) || (c >= 0xac00 && c < 0xd800) || (c >= 0xf900 && c < 0xfb00) { return 3 }
+        if (c >= 0x3041 && c < 0x3097) || (c >= 0x309d && c < 0x30a0) || (c >= 0x30a1 && c < 0x3100 && c != 0x30fb && c != 0x30fc) || (c >= 0x31f0 && c < 0x3200) || (c >= 0x32d0 && c < 0x32ff) || (c >= 0x3300 && c < 0x3358) || (c >= 0xff66 && c < 0xff9e && c != 0xff70) { return 4 }
+        if (c >= 0x2e80 && c < 0x2fd6) || c == 0x3005 || c == 0x3007 || (c >= 0x3021 && c < 0x302a) || (c >= 0x3038 && c < 0x303c) || (c >= 0x3400 && c < 0xa000 && !(c >= 0x4dc0 && c < 0x4e00)) || (c >= 0xf900 && c < 0xfb00) || (c >= 0x20000 && c < 0x40000) { return 5 }
+        if (c >= 0xff21 && c < 0xff3b) || (c >= 0xff41 && c < 0xff5b) { return 0 }
+        if (c >= 0x530 && c < 0x1c80) || (c >= 0x3105 && c < 0x3190) || (c >= 0x31a0 && c < 0x31c0) || (c >= 0xa000 && c < 0xa640) || (c >= 0xac00 && c < 0xd800) { return 3 }
     }
     3
 }
 
 /// Whether a character up to U+02B8 is a Latin letter.
 priv fn is_letter(c: u32) -> bool { c != 0xab && c != 0xac && c != 0xad && c != 0xae && c != 0xaf && !(c >= 0xb0 && c < 0xba) && !(c > 0xba && c < 0xc0) && c != 0xd7 && c != 0xf7 }
+
+/// Whether the font has a character, or what stands in for it.
+priv fn Font.draws(font: Font, code: u32) -> bool {
+    if font.glyph(code) > 0 || (code == 0x2011 && font.glyph(0x2010) > 0) { return true }
+    let parts: Vec<Glyph> = []
+    font.add_parts(code, 0, true, mut parts)
+}
+
+/// Shapes `codes[from..to]` in several fonts, given by their places in `fonts`. Every character is in the first that has it, or in the very
+/// first if none does. Accents stay in the font of their letter.
+pub fn shape_in(fonts: [Font], faces: [u64], codes: [u32], from: u64, to: u64, spaced: bool) -> Vec<Glyph> {
+    let out: Vec<Glyph> = []
+    let start = from
+    let face = faces[0]
+    for i in from..to + 1 {
+        let next = face
+        if i < to && !(i > from && (is_mark(codes[i]) || is_hidden(codes[i]))) {
+            next = for f in faces { if fonts[f].draws(codes[i]) { break f } } else { faces[0] }
+        }
+        if i < to && (next == face || i == from) { face = next; continue }
+        if i == start { continue }
+        let glyphs = fonts[face].shape(codes, start, i, spaced)
+        for g in mut glyphs { g.face = face.to_u32() }
+        out.append_copy(glyphs)
+        start = i
+        face = next
+    }
+    out
+}
 
 /// Shapes `codes[from..to]`. `spaced` is whether there is letter spacing.
 pub fn Font.shape(font: Font, codes: [u32], from: u64, to: u64, spaced: bool) -> Vec<Glyph> {
@@ -191,7 +225,7 @@ pub fn Font.shape(font: Font, codes: [u32], from: u64, to: u64, spaced: bool) ->
     }
     let substitutions: Rules = font.substitutions[script]
     for lookup in substitutions.used { run(font, substitutions, lookup, mut glyphs) }
-    for i in 0..glyphs.len() { glyphs[i].advance = advance_of(font, glyphs[i].id) }
+    for i in 0..glyphs.len() { glyphs[i].advance = if glyphs[i].code == 0x3000 && font.glyph(0x3000) == 0 { font.units.to_i32() } else { advance_of(font, glyphs[i].id) } }
     let positions: Rules = font.positions[script]
     for lookup in positions.used { run(font, positions, lookup, mut glyphs) }
     if font.kern > 0 && !positions.kerns { kern_pairs(font, mut glyphs) }
@@ -215,7 +249,9 @@ priv fn Font.compose(font: Font, codes: [u32], from: u64, to: u64) -> Vec<Glyph>
     let joined = false
     while i < to {
         let joiner = codes[i] == 0x200d || (i > from && codes[i - 1] == 0x200d && is_pictograph(codes[i]))
-        if !is_mark(codes[i]) && !joiner { head = i }
+        // The half-width voicing marks have room of their own, but belong to the kana before them.
+        let voicing = i > from && (codes[i] == 0xff9e || codes[i] == 0xff9f)
+        if !is_mark(codes[i]) && !joiner && !voicing { head = i }
         let accented = is_mark(codes[i]) || (i + 1 < to && is_mark(codes[i + 1]))
         joined = joined || accented
         font.add_character(codes[i], head.to_u32(), !accented, mut out)
@@ -252,8 +288,8 @@ priv fn Font.compose(font: Font, codes: [u32], from: u64, to: u64) -> Vec<Glyph>
 priv fn Font.add_character(font: Font, code: u32, from: u32, whole: bool, mut out: Vec<Glyph>) {
     let id = font.glyph(code)
     if (!whole || id == 0) && font.add_parts(code, from, whole, mut out) { return }
-    // Without a non-breaking hyphen of its own, a font's hyphen looks the same.
-    let shown = if id == 0 && code == 0x2011 { font.glyph(0x2010) } else { id }
+    // Without a non-breaking hyphen of its own, a font's hyphen looks the same. `shape` makes the full-width space wide.
+    let shown = if id > 0 { id } else if code == 0x2011 { font.glyph(0x2010) } else if code == 0x3000 { font.glyph(' ') } else { 0 }
     out.push(Glyph { id: shown, from, code, hidden: is_hidden(code) })
 }
 

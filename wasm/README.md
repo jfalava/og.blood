@@ -37,7 +37,7 @@ Each text has a name of your own, and these settings:
 
 | Setting | What it does |
 | --- | --- |
-| `font`, `color`, `opacity` | Its look. The font is one of `fonts`, which have to be TrueType. |
+| `font`, `color`, `opacity` | Its look. The font is one of `fonts`. Of a list, each character is in the first one that has it. |
 | `size` | In px. Of a list, a text gets the first size at which it fits in its `lines`. |
 | `spacing`, `leading` | Letter spacing and line height, in ems. |
 | `lines` | After so many lines comes an ellipsis. Without it, the text is one line, however long. |
@@ -46,7 +46,41 @@ Each text has a name of your own, and these settings:
 | `vertical` | Whether a text with a `top` and a `bottom` goes to the `top`, `center` or `bottom` between them. |
 | `slack` | With a list of sizes, how much narrower than the width every word has to be. |
 
-A text that is empty on a card takes no room, and neither does the gap to it. Latin, Greek and Cyrillic work, with the kerning and ligatures of the font. Emoji are left out.
+A text that is empty on a card takes no room, and neither does the gap to it. Latin, Greek, Cyrillic, [Japanese and Chinese](#japanese-and-chinese) work, with the kerning and ligatures of the font. Emoji are left out. A character that none of a text's fonts has shows as whatever the first one draws for that, which is often an empty box or nothing.
+
+Fonts have to be TrueType. WOFF and WOFF2 files have to be unpacked first, and fonts with PostScript outlines, which most `.otf` files have, need a conversion, such as with [fontTools](https://github.com/fonttools/fonttools).
+
+## Japanese and Chinese
+
+Give a text a list of fonts, such as one for Latin letters and then one for Japanese. Lines end between characters where the usual rules allow it, so none starts with `。` or `」`.
+
+A font with all characters has 8 to 15 MB. You can put it in `fonts` like any other, but it is often better if each card brings a font with only the characters it needs. Name such fonts in `cardFonts`, and pass their files as the third argument:
+
+```js
+const template = bake({
+  fonts: { serif: readFileSync("Serif-Bold.ttf") },
+  cardFonts: ["eastern"],
+  texts: { title: { font: ["serif", "eastern"], size: [100, 72, 48], color: "#12262b", lines: 3, left: 72, top: 60, width: 800 } },
+  // ...
+});
+
+const draw = loadTemplate(template);
+draw({ title }, "/stories/tide", { eastern: await subset("Noto Serif JP", title) });
+```
+
+Google Fonts makes these files. Without the user agent of a browser, it answers with TrueType:
+
+```js
+const subset = async (family, text) => {
+  const query = new URLSearchParams({ family: `${family}:wght@500`, text: [...new Set(text)].join("") });
+  const css = await (await fetch(`https://fonts.googleapis.com/css2?${query}`)).text();
+  return (await fetch(css.match(/url\((.+?)\)/)[1])).arrayBuffer();
+};
+```
+
+Such a file has 5 to 75 kB, and takes less than 1 ms to load. Japanese and Chinese draw some of the same characters differently, so choose the font by the language of the text. A card without a font that the template names is drawn without it.
+
+The first font of a text has to be in `fonts`, as the height of lines and the width of spaces come from it. Set a `leading`, or characters of a taller font can touch those of the line above. Text always goes from left to right, and full-width punctuation keeps its full width everywhere.
 
 ## A mesh
 

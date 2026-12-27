@@ -1,7 +1,7 @@
 // Compares finished cards with what they should look like, worked out with no regard for speed.
 //   node check/pixels.ts [how many cards of each template]
 // The reference blurs the mesh pixel by pixel in full precision, puts it behind the art, and has resvg draw the outlines of
-// check/layout.ts four times larger. sharp reads pictures and makes them fit. What counts as close is how close sharp gets when it writes the reference as JPEG with the same settings.
+// check/layout.ts several times larger. sharp reads pictures and makes them fit. What counts as close is how close sharp gets when it writes the reference as JPEG with the same settings.
 // oxlint-disable no-console -- the results go to whoever runs this
 import { readFileSync } from "node:fs";
 import { Resvg } from "@resvg/resvg-js";
@@ -157,13 +157,13 @@ const addPictures = async (plain: Float64Array, { width, pictures }: Template, c
   }
 };
 
-const FINE = 4;
-/** A card as it should be. */
+/** A card as it should be, with texts drawn `fine` times larger. */
 const reference = async (
   template: Template,
   card: Card,
   outlines: Map<string, Segment[]>,
   seed: string,
+  fine: number,
 ) => {
   const { width, height, art, mesh, texts } = template;
   const { black, white } = ArrayBuffer.isView(art) ? { black: art, white: art } : art;
@@ -190,14 +190,14 @@ const reference = async (
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="${fill}"/>${paths.join("")}</svg>`;
     const large = new Resvg(svg, {
       font: { loadSystemFonts: false },
-      fitTo: { mode: "zoom", value: FINE },
+      fitTo: { mode: "zoom", value: fine },
     }).render().pixels;
     const out = new Float64Array(width * height * 3);
-    for (let y = 0; y < height * FINE; y++) {
-      for (let x = 0; x < width * FINE; x++) {
+    for (let y = 0; y < height * fine; y++) {
+      for (let x = 0; x < width * fine; x++) {
         for (let q = 0; q < 3; q++) {
-          const to = (Math.floor(y / FINE) * width + Math.floor(x / FINE)) * 3 + q;
-          out[to] = nth(out, to) + nth(large, (y * width * FINE + x) * 4 + q) / FINE ** 2;
+          const to = (Math.floor(y / fine) * width + Math.floor(x / fine)) * 3 + q;
+          out[to] = (out[to] ?? 0) + (large[(y * width * fine + x) * 4 + q] ?? 0) / fine ** 2;
         }
       }
     }
@@ -236,9 +236,11 @@ for (const { name, template, cards } of templates) {
   const { width, height } = template;
   const draw = loadTemplate(readFileSync(new URL(`../out/${name}.bin`, import.meta.url)));
   const outlines = outliner(name);
+  // resvg rounds edges to 1/16 of its pixels. That adds up along the straight strokes of Japanese and Chinese characters.
+  const fine = name === "article" ? 8 : 4;
   for (const [i, card] of cards.slice(0, Number(process.argv[2] ?? 8)).entries()) {
     const seed = `example.com/${name}/${i}`;
-    const wanted = await reference(template, card, outlines(card), seed);
+    const wanted = await reference(template, card, outlines(card), seed, fine);
     const file = draw(card, seed);
     const { data: pixels, info } = await sharp(file)
       .removeAlpha()

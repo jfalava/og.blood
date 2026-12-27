@@ -11,6 +11,7 @@ export interface Module extends WebAssembly.Exports {
 
 interface Cards extends Module {
   readonly og_open: (file: number, size: number) => bigint;
+  readonly og_font: (template: bigint, which: number, file: number, size: number) => number;
   readonly og_draw: (
     template: bigint,
     text: number,
@@ -22,10 +23,16 @@ interface Cards extends Module {
   ) => number;
 }
 
-/** What `loadTemplate` has to know about a text or picture of a template. `bake` writes a list of these into it. */
+/** What `loadTemplate` has to know about a text or picture of a template. */
 export interface Item {
   readonly name: string;
   readonly picture?: Size;
+}
+
+/** What `bake` writes into a template for `loadTemplate`: its texts and pictures, and the names of the fonts that cards bring. */
+export interface Contents {
+  readonly items: Item[];
+  readonly fonts: string[];
 }
 
 /** Enough for most cards. One that takes more is drawn again with more room. */
@@ -54,17 +61,17 @@ export const bytesOf = (source: BufferSource): Uint8Array =>
     ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
     : new Uint8Array(source);
 
-/** The names of a template's texts and pictures, in the order the module takes them, and the size of each picture. */
-const itemsOf = (file: Uint8Array): Item[] => {
+/** The names of a template's texts, pictures and fonts from cards, in the order the module takes them, and the size of each picture. */
+export const contentsOf = (file: Uint8Array): Contents => {
   const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
   const start = view.getUint32(32, true);
   const json = new TextDecoder().decode(file.subarray(start, start + view.getUint32(36, true)));
   // SAFETY: `bake` wrote this, and og_open only takes files of the version that `bake` writes.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
-  return JSON.parse(json) as Item[];
+  return JSON.parse(json) as Contents;
 };
 
-/** An instance with a template loaded. Returns what draws a card from its seed and fields. */
+/** An instance with a template loaded. Returns what draws a card from its seed and fields, and what sets a font that cards bring. */
 const start = (module: WebAssembly.Module, file: Uint8Array) => {
   const wasm = instantiate<Cards>(module);
   const alloc = (size: number) => {
@@ -85,7 +92,7 @@ const start = (module: WebAssembly.Module, file: Uint8Array) => {
   let room = ROOM;
   let out = alloc(room);
   const encoder = new TextEncoder();
-  return (fields: (string | Uint8Array)[]) => {
+  const draw = (fields: (string | Uint8Array)[]) => {
     const parts = fields.map((field) =>
       typeof field === "string" ? encoder.encode(field) : field,
     );
@@ -109,13 +116,34 @@ const start = (module: WebAssembly.Module, file: Uint8Array) => {
     free(text, size);
     return new Uint8Array(wasm.memory.buffer, out, length).slice();
   };
+  // The one that each font was last set to, as setting a large one takes longer than a card.
+  const current: (BufferSource | undefined)[] = [];
+  const setFont = (which: number, name: string, font: BufferSource | undefined) => {
+    if (current[which] === font) {
+      return;
+    }
+    const bytes = bytesOf(font ?? new Uint8Array());
+    const at = alloc(bytes.length);
+    new Uint8Array(wasm.memory.buffer).set(bytes, at);
+    const known = wasm.og_font(handle, which, at, bytes.length);
+    free(at, bytes.length);
+    if (!known) {
+      throw new Error(`og: the font ${name} isn't a TrueType font that can be read`);
+    }
+    current[which] = font;
+  };
+  return { draw, setFont };
 };
 
 /**
  * Draws a card as a JPEG file, from its texts by their names in the template. A text that is empty or missing isn't drawn. The seed is what
- * the mesh depends on, such as the page's address: the same one always gives the same mesh.
+ * the mesh depends on, such as the page's address: the same one always gives the same mesh. `fonts` are those in the template's `cardFonts`.
  */
-export type Draw = (texts: Record<string, string>, seed?: string) => Uint8Array<ArrayBuffer>;
+export type Draw = (
+  texts: Record<string, string>,
+  seed?: string,
+  fonts?: Record<string, BufferSource | undefined>,
+) => Uint8Array<ArrayBuffer>;
 
 /**
  * Loads a template and draws one card, as the first ones are slower.
@@ -129,16 +157,21 @@ export const load = (
 ): DrawPictures => {
   const file = bytesOf(template);
   let instance: ReturnType<typeof start> | undefined = start(module, file);
-  const items = itemsOf(file);
+  const { items, fonts: brought } = contentsOf(file);
   if (!read && items.some(({ picture }) => picture)) {
     throw new Error(
       "og: this template has pictures, which takes loadTemplate from @jfalava/og/pictures",
     );
   }
-  const drawCard: DrawPictures = (card, seed = "") => {
+  const drawCard: DrawPictures = (card, seed = "", fonts = {}) => {
     for (const name in card) {
       if (!items.some((item) => item.name === name)) {
         throw new Error(`og: the template has no text or picture named ${name}`);
+      }
+    }
+    for (const name in fonts) {
+      if (!brought.includes(name)) {
+        throw new Error(`og: the template has no font from cards named ${name}`);
       }
     }
     const fields = items.map(({ name, picture }) => {
@@ -157,11 +190,12 @@ export const load = (
       }
       return field;
     });
-    const draw = instance ?? start(module, file);
+    const { draw, setFont } = instance ?? start(module, file);
     // What traps leaves its instance in an unknown state, so only one that gets to the end is used again.
     instance = undefined;
+    brought.forEach((name, i) => setFont(i, name, fonts[name]));
     const drawn = draw([seed, ...fields]);
-    instance = draw;
+    instance = { draw, setFont };
     return drawn;
   };
   drawCard(

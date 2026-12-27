@@ -6,7 +6,7 @@ pub enum Error {
     Malformed
 }
 
-/// A TrueType font with the parts of OpenType that Latin, Greek and Cyrillic text needs. Offsets are from the start of the file.
+/// A TrueType font with the parts of OpenType that Latin, Greek, Cyrillic, Japanese and Chinese text needs. Offsets are from the start of the file.
 pub struct Font {
     priv bytes: Vec<u8>
     /// Glyphs of the characters up to U+FFFF.
@@ -100,6 +100,14 @@ pub fn Font.parse(move bytes: Vec<u8>) -> Font fails { Error } {
     }
     if font.units == 0.0 || font.advances == 0 { fail Error.Malformed }
     font
+}
+
+/// A font without any characters, for one that a card can have but doesn't.
+pub fn Font.empty() -> Font {
+    Font {
+        bytes: [], glyphs: Vec.filled<u16>(65536, 0), glyf: 0, loca: 0, long_loca: false, hmtx: 0, advances: 0, classes: 0, mark_classes: 0
+        mark_sets: 0, substitutions: [], positions: [], kern: 0, high: 0, units: 1.0, ascent: 0.0, descent: 0.0
+    }
 }
 
 /// The glyph of every character up to U+FFFF, from a `cmap` table of format 4.

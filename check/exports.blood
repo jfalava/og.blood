@@ -46,16 +46,15 @@ pub fn c_layout(file: [u8], fields: [u8], ends: [u32], mut out: [f32]) -> u32 {
     let (glyphs, _) = template.layout(og.card.Card.from_fields(fields, ends))
     let n: u64 = 0
     for i in 0..glyphs.len() {
-        // Pictures have none.
-        let font = match template.items[i] { .Text(spot) => spot.font, .Picture(_) => 0 }
-        n = add_outlines(template.fonts[font], glyphs[i], mut out, n)
+        n = add_outlines(template.fonts, glyphs[i], mut out, n)
     }
     n.to_u32()
 }
 
-priv fn add_outlines(font: og.Font, placed: [og.Placed], mut out: [f32], from: u64) -> u64 {
+priv fn add_outlines(fonts: [og.Font], placed: [og.Placed], mut out: [f32], from: u64) -> u64 {
     let n = from + 1
     for p in placed {
+        let font: og.Font = fonts[p.face.to_u64()]
         let scale = p.size / font.units.to_f32()
         for s in font.outline(p.glyph) {
             out[n] = if s.kind is .Move { 0.0 } else if s.kind is .Line { 1.0 } else { 2.0 }

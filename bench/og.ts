@@ -1,4 +1,5 @@
 // Draws `n` cards of a template in one request: always the first one, or with `all` every card of the checks in turn.
+import article from "../out/article.bin";
 import event from "../out/event.bin";
 import profile from "../out/profile.bin";
 import quote from "../out/quote.bin";
@@ -35,6 +36,7 @@ const draws = [
     drawer(loadTemplate(template), nth(written, i).map(texts)),
   ),
   drawer(loadWithPictures(profile), nth(written, 3).map(files)),
+  drawer(loadTemplate(article), nth(written, 4).map(texts)),
 ];
 
 export default {

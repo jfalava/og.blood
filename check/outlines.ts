@@ -1,7 +1,7 @@
 // The outlines of a card's texts as og.blood places them, from the module in out/check.wasm.
 import { readFileSync } from "node:fs";
-import { instantiate, nth } from "../wasm/draw.mts";
-import type { Item, Module } from "../wasm/draw.mts";
+import { contentsOf, instantiate, nth } from "../wasm/draw.mts";
+import type { Module } from "../wasm/draw.mts";
 import type { Card } from "./templates.ts";
 
 /** A part of an outline: `[0, x, y]` for a move, `[1, x, y]` for a line and `[2, cx, cy, x, y]` for a curve. */
@@ -65,14 +65,7 @@ const segments = (values: number[]) => {
 /** A function for the template in out/`name`.bin. By the name of each text, and of each picture, which has none: its outline. */
 export const outliner = (name: string) => {
   const file = readFileSync(new URL(`../out/${name}.bin`, import.meta.url));
-  const json = file.toString(
-    "utf8",
-    file.readUInt32LE(32),
-    file.readUInt32LE(32) + file.readUInt32LE(36),
-  );
-  // SAFETY: `bake` has just written this file.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
-  const items = JSON.parse(json) as Item[];
+  const { items } = contentsOf(file);
   const template = put(file);
   return (card: Card) => {
     const parts = ["", ...items.map(({ name }) => card[name] ?? "")].map((field) =>

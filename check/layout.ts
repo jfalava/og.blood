@@ -1,24 +1,92 @@
 // Compares where every glyph goes with what Satori draws for the same layout, by the points of all outlines.
 //   node check/layout.ts
 // oxlint-disable no-console -- the results go to whoever runs this
+import Breaker from "linebreak";
 import satori from "satori";
 import { nth } from "../wasm/draw.mts";
-import type { Template } from "../wasm/bake.mts";
-import { outliner } from "./outlines.ts";
+import type { Template, Text } from "../wasm/bake.mts";
+import { outliner, put, wasm } from "./outlines.ts";
 import type { Segment } from "./outlines.ts";
-import { templates, textOf } from "./templates.ts";
+import { after, familyOf, templates, textOf } from "./templates.ts";
 import type { Element, Style } from "./templates.ts";
 
-const fontsOf = ({ fonts }: Template) =>
-  Object.entries(fonts).map(([name, data]) => ({
+/** Where a font has its units per em, how far its lines reach above and below the baseline, and how wide a space is. */
+const placesIn = (font: Buffer) => {
+  const table = (tag: string) => {
+    let at = 12;
+    while (font.toString("latin1", at, at + 4) !== tag) {
+      at += 16;
+    }
+    return font.readUInt32BE(at + 8);
+  };
+  const reach = table("hhea") + 4;
+  const out = wasm.blood_alloc(20, 16) >>> 0;
+  wasm.check_shape(wasm.check_font(put(font), font.length), put(Buffer.from(" ")), 1, 0, out, 5);
+  const [space = 0] = new Int32Array(wasm.memory.buffer, out, 1);
+  // The last glyphs of a font can share one width.
+  if (space >= font.readUInt16BE(reach + 30)) {
+    throw new Error("a space without a width of its own");
+  }
+  const units = font.readUInt16BE(table("head") + 18);
+  return { units, reach, below: reach + 2, space: table("hmtx") + space * 4 };
+};
+
+/** How much wider than in the first font a space is in others for Satori, in ems: fonts only have whole units. */
+const drift = new Map<string, number>();
+
+/**
+ * The fonts of a template for Satori, and once more for texts that have them after another one. Satori moves a line down for characters in a
+ * taller font, and takes a space from the font of the character before it, or measures one that it draws in another. og.blood takes both
+ * from the first font, as CSS does for lines with a height of their own, so there the others get them from that.
+ */
+const fontsOf = ({ fonts, texts }: Template) => {
+  const all = new Map(Object.entries(fonts).map(([name, data]) => [name, Buffer.from(data)]));
+  for (const { font } of Object.values(texts)) {
+    const [first = "", ...others] = [font].flat();
+    const model = all.get(first);
+    for (const name of others) {
+      const copy = Buffer.from(all.get(name) ?? "");
+      const [from, to] = [placesIn(model ?? copy), placesIn(copy)];
+      for (const key of ["reach", "below", "space"] as const) {
+        const size = ((model ?? copy).readInt16BE(from[key]) * to.units) / from.units;
+        copy.writeInt16BE(Math.round(size), to[key]);
+        drift.set(after(name, first), Math.abs(Math.round(size) - size) / to.units);
+      }
+      all.set(after(name, first), copy);
+    }
+  }
+  return Array.from(all, ([name, data]) => ({
     name,
-    data: Buffer.from(data),
+    data,
     weight: 400 as const,
     style: "normal" as const,
   }));
+};
+
+const EASTERN = /[\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]/u;
+/** What has to fit on a line: everything between two spaces, or between two places where a line can end next to a Japanese or Chinese character. */
+const unbroken = (text: string) =>
+  text.split(" ").flatMap((word) => {
+    const breaker = new Breaker(word);
+    const parts: string[] = [];
+    let from = 0;
+    for (let next = breaker.nextBreak(); next; next = breaker.nextBreak()) {
+      const { position } = next;
+      if (position === word.length || EASTERN.test(word.slice(position - 1, position + 1))) {
+        parts.push(word.slice(from, position));
+        from = position;
+      }
+    }
+    return parts;
+  });
 
 /** The first of a text's sizes at which it fits, from sizes that Satori measures. */
-const sizeOf = async (template: Template, name: string, words: string) => {
+const sizeOf = async (
+  template: Template,
+  fonts: ReturnType<typeof fontsOf>,
+  name: string,
+  words: string,
+) => {
   const text = textOf(template, name);
   const { font, spacing = 0, leading = 0, lines = 0, width = 0, slack = 0 } = text;
   const sizes = [text.size].flat();
@@ -30,7 +98,12 @@ const sizeOf = async (template: Template, name: string, words: string) => {
     const node = {
       type: "div",
       props: {
-        style: { fontFamily: font, letterSpacing: `${spacing}em`, lineHeight: leading, ...style },
+        style: {
+          fontFamily: familyOf(font),
+          letterSpacing: `${spacing}em`,
+          lineHeight: leading,
+          ...style,
+        },
         children: text,
       },
     };
@@ -40,7 +113,7 @@ const sizeOf = async (template: Template, name: string, words: string) => {
     };
     await satori(all, {
       width,
-      fonts: fontsOf(template),
+      fonts,
       embedFont: false,
       onNodeDetected: (box) => {
         if (box.textContent === text && box.height >= found.height) {
@@ -51,7 +124,7 @@ const sizeOf = async (template: Template, name: string, words: string) => {
     return found;
   };
   let widest = 0;
-  for (const word of words.split(" ")) {
+  for (const word of unbroken(words)) {
     widest = Math.max(
       widest,
       (await measure(word, { fontSize: 100, whiteSpace: "nowrap", flexShrink: 0 }, 9999)).width /
@@ -108,8 +181,19 @@ const tiny = (segments: Segment[], i: number) => {
   );
 };
 
-/** How far apart two outlines are at most, in px. */
-const apart = (ours: Segment[], theirs: Segment[]) => {
+/** How far apart the outlines of a text can be, in px: Satori rounds to 0.1 px, and spaces add their `drift`. */
+const allowed = ({ font, size }: Text, words: string) =>
+  0.0502 +
+  Math.max(
+    ...familyOf(font)
+      .split(",")
+      .map((name) => drift.get(name) ?? 0),
+  ) *
+    nth([size].flat(), 0) *
+    (words.split(" ").length - 1);
+
+/** How far apart two outlines are at most, in px. Neither has to have the parts that are too small for Satori if that makes it more than `limit`. */
+const apart = (ours: Segment[], theirs: Segment[], limit: number) => {
   let [most, i, j] = [0, 0, 0];
   while (i < ours.length || j < theirs.length) {
     const [mine, other] = [ours[i], theirs[j]];
@@ -117,9 +201,9 @@ const apart = (ours: Segment[], theirs: Segment[]) => {
       mine && other && mine[0] === other[0]
         ? Math.max(...mine.map((value, k) => Math.abs(value - nth(other, k))))
         : Infinity;
-    if (far > 0.0502 && tiny(theirs, j)) {
+    if (far > limit && tiny(theirs, j)) {
       j++;
-    } else if (far > 0.0502 && tiny(ours, i)) {
+    } else if (far > limit && tiny(ours, i)) {
       i++;
     } else {
       if (far === Infinity) {
@@ -136,6 +220,8 @@ const apart = (ours: Segment[], theirs: Segment[]) => {
 let [worst, failed, contours, total] = [0, 0, 0, 0];
 for (const { name, template, cards, satori: tree } of templates) {
   const outlines = outliner(name);
+  // Satori keeps every array of fonts it gets in memory.
+  const fonts = fontsOf(template);
   const sized = Object.keys(template.texts).find((text) =>
     Array.isArray(template.texts[text]?.size),
   );
@@ -143,22 +229,23 @@ for (const { name, template, cards, satori: tree } of templates) {
     const size =
       sized === undefined
         ? undefined
-        : await sizeOf(template, sized, card[sized]?.toString() ?? "");
+        : await sizeOf(template, fonts, sized, card[sized]?.toString() ?? "");
     const svg = await satori(tree(card, size), {
       width: template.width,
       height: template.height,
-      fonts: fontsOf(template),
+      fonts,
     });
     const [want, got] = [read(svg, template), outlines(card)];
     const wrong: string[] = [];
     for (const [text, theirs] of want) {
       const ours = got.get(text) ?? [];
       contours += ours.filter(([kind]) => kind === 0).length;
-      const off = apart(ours, theirs);
+      const limit = allowed(textOf(template, text), card[text]?.toString() ?? "");
+      const off = apart(ours, theirs, limit);
       if (off < Infinity) {
         worst = Math.max(worst, off);
       }
-      if (off > 0.0502) {
+      if (off > limit) {
         wrong.push(
           `${text} is off by ${off.toFixed(3)} px; it starts ${ours[0]?.map((v) => +v.toFixed(2)).join()}, want ${theirs[0]?.join()}`,
         );

@@ -17,6 +17,8 @@ const files = process.argv[3]
       "open-sans/400Regular/OpenSans_400Regular",
       "open-sans/700Bold/OpenSans_700Bold",
       "playfair-display/700Bold/PlayfairDisplay_700Bold",
+      "dotgothic16/400Regular/DotGothic16_400Regular",
+      "zcool-xiaowei/400Regular/ZCOOLXiaoWei_400Regular",
     ].map((name) => require.resolve(`@expo-google-fonts/${name}.ttf`));
 
 const room = 1 << 16;
@@ -46,7 +48,7 @@ const compare = (what: string, text: string, mine: unknown, theirs: unknown) => 
 };
 
 const words =
-  "The quick brown fox jumps over 13 lazy dogs AVATAR To Wa Type fi office affine LT Ty. Yo “quotes” don't it’s e.g. 3.14 1,000 a/b well-known — (see) [x] #1 50% $5 C++ v1.2.3 @scope/name foo_bar README.md Ångström naïve Œuvre Привет мир Ελλάδα ½ 1⁄2 23⁄45 … ¿qué? «oui» https://example.com/docs/a-b ".split(
+  "The quick brown fox jumps over 13 lazy dogs AVATAR To Wa Type fi office affine LT Ty. Yo “quotes” don't it’s e.g. 3.14 1,000 a/b well-known — (see) [x] #1 50% $5 C++ v1.2.3 @scope/name foo_bar README.md Ångström naïve Œuvre Привет мир Ελλάδα ½ 1⁄2 23⁄45 … ¿qué? «oui» https://example.com/docs/a-b 潮が残していったもの、 「海辺の三つの冬」。 ゲームのキャラクター！？ ちょっと待って… 他说：“你好”，然后走了。 《画廊》（角色设定资料集） ＡＢＣ１２３　全角 がぎパ 第3回 ".split(
     " ",
   );
 const marks = Array.from("̧̨̛̣̦̭̮̱̀́̂̃̄̆̇̈̉̊̋̌̒̅͂");
@@ -60,9 +62,10 @@ for (const file of files) {
   const theirs = hb.createFont(face);
   theirs.setScale(face.upem, face.upem);
   // Only the scripts that og.blood shapes: others need right-to-left text or rules of their own. The accents after U+1AB0 are for
-  // phonetic notation, and stay in the order they were typed.
+  // phonetic notation, and stay in the order they were typed. Ideographs after U+2F800 are others once more, and stay what they are,
+  // as do the few before them that stand for one of the ideographs after U+20000.
   const known =
-    /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Common}\p{Script=Inherited}]/u;
+    /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Common}\p{Script=Inherited}]/u;
   const letters = [...face.collectUnicodes()].flatMap((c) =>
     c >= 0x20 &&
     c !== 0x20_0e &&
@@ -70,12 +73,16 @@ for (const file of files) {
     !(c >= 0xe0_00 && c < 0xf9_00) &&
     !(c >= 0x1a_b0 && c < 0x1b_00) &&
     !(c >= 0x1d_c0 && c < 0x1e_00) &&
+    !(c >= 0x2_f8_00 && c < 0x2_fa_20) &&
+    !(c < 0x2_00_00 && String.fromCodePoint(c).normalize().length > 1) &&
     known.test(String.fromCodePoint(c))
       ? String.fromCodePoint(c)
       : [],
   );
   const latin = letters.filter((c) => /[\p{L}]/u.test(c));
-  const lacking = Array.from("\u1e96\u1e17\u01d8\u1e69\u212b\u01fa\u0231\u1e17\u1e4f\u1ee3\u4e2d");
+  const lacking = Array.from(
+    "\u1e96\u1e17\u01d8\u1e69\u212b\u01fa\u0231\u1e17\u1e4f\u1ee3\u4e2d\u304c\u30d1\uf900\u{20bb7}",
+  );
   for (let i = 0; i < count; i++) {
     let text = "";
     const parts = 1 + random(12);
@@ -159,6 +166,10 @@ for (const file of files) {
       numbers(wasm.check_breaks(input, size, 0, output, room / 4)),
       ends(breaks),
     );
+    // Intl knows the words of Japanese and Chinese from a dictionary.
+    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(clean)) {
+      continue;
+    }
     const segments = [...new Intl.Segmenter(undefined, { granularity: "word" }).segment(clean)].map(
       (s) => s.index + s.segment.length,
     );

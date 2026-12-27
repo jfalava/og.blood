@@ -90,17 +90,22 @@ if (rows.length !== 33 || rows.some((row) => !/^[0-4]{33}$/u.test(row))) {
   throw new Error("linebreak's table has changed");
 }
 
-// What a letter with an accent is made of, for alphabets that the brand's fonts can have.
+// What a letter with an accent is made of, for alphabets that og/shape.blood knows, kana and ideographs that are in Unicode twice.
+const COMPOSED = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
 const compose: number[][] = [];
-for (let code = 0xa0; code < 0x21_30; code++) {
-  if (code >= 0x5_30 && code < 0x1e_00) {
+for (let code = 0xa0; code < 0xfb_00; code++) {
+  if (
+    (code >= 0x5_30 && code < 0x1e_00) ||
+    (code >= 0x21_30 && !COMPOSED.test(String.fromCodePoint(code)))
+  ) {
     continue;
   }
   const whole = String.fromCodePoint(code);
   // Some letters only stand for another one, such as the Ångström sign, and never come out of putting parts together.
   const same = whole.normalize("NFC");
   if (same !== whole) {
-    if (Array.from(same).length === 1) {
+    // The table has 16 bits for each.
+    if (same.length === 1) {
       compose.push([code, codeOf(same), 0]);
     }
     continue;

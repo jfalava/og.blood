@@ -14,7 +14,8 @@ priv enum Side.Kind { Free, Fixed, Next }
 
 /// One of a card's texts.
 priv struct Spot {
-    font: u64
+    /// The fonts it can have characters of, from the one to prefer.
+    fonts: Vec<u64>
     /// The first of these that fits is its size. `slack` is how much wider than a word the text has to be for that.
     sizes: Vec<f64>
     slack: f64
@@ -67,6 +68,8 @@ pub struct Template {
     priv mesh: og.Mesh
     priv circles: Circles
     pub fonts: Vec<og.Font>
+    /// How many of them are in the template. Each card brings the others itself.
+    priv baked: u64
     /// Each comes after those it is next to.
     pub items: Vec<Item>
     /// Which of the items are pictures, from the lowest to the topmost.
@@ -99,9 +102,14 @@ priv fn part(bytes: [u8], i: u64) -> (u64, u64) fails { og.Error } {
     (start, end)
 }
 
+/// Sets one of the fonts that cards bring, or takes it away if there are no bytes.
+pub fn Template.set_font(mut template: Template, which: u64, bytes: [u8]) fails { og.Error } {
+    template.fonts[template.baked + which] = if bytes.len() == 0 { og.Font.empty() } else { og.Font.parse(bytes.to_vec())? }
+}
+
 pub fn Template.parse(bytes: [u8]) -> Template fails { og.Error } {
-    if bytes.len() < 48 || !bytes[0..16].eq(b"og.blood card 2\n") { fail og.Error.Malformed }
-    // The art, the numbers, the names of the texts and pictures, which only the loader reads, and then the fonts.
+    if bytes.len() < 48 || !bytes[0..16].eq(b"og.blood card 3\n") { fail og.Error.Malformed }
+    // The art, the numbers, the names of the texts, pictures and fonts, which only the loader reads, and then the fonts.
     let art = part(bytes, 0)?
     let (from, to) = part(bytes, 1)?
     let numbers = Numbers { values: [] }
@@ -123,6 +131,8 @@ pub fn Template.parse(bytes: [u8]) -> Template fails { og.Error } {
         let (start, end) = part(bytes, 3 + i)?
         fonts.push(og.Font.parse(bytes[start..end].to_vec())?)
     }
+    let baked = fonts.len()
+    for _ in 0..numbers.count() { fonts.push(og.Font.empty()) }
     let items: Vec<Item> = []
     for _ in 0..numbers.count() {
         if numbers.next() != 0.0 {
@@ -133,16 +143,17 @@ pub fn Template.parse(bytes: [u8]) -> Template fails { og.Error } {
             continue
         }
         let spot = Spot {
-            font: numbers.count(), slack: numbers.next(), spacing: numbers.next(), leading: numbers.next()
+            slack: numbers.next(), spacing: numbers.next(), leading: numbers.next()
             color: numbers.color(), opacity: numbers.next().to_f32()
             lines: numbers.count(), wraps: numbers.next() != 0.0
             left: numbers.side(), top: numbers.side(), bottom: numbers.side()
-            width: numbers.next(), across: numbers.next(), down: numbers.next(), sizes: []
+            width: numbers.next(), across: numbers.next(), down: numbers.next(), sizes: [], fonts: []
         }
         for _ in 0..numbers.count() { spot.sizes.push(numbers.next()) }
+        for _ in 0..numbers.count() { spot.fonts.push(numbers.count()) }
         items.push(.Text(move spot))
     }
     let pictures: Vec<u64> = []
     for _ in 0..numbers.count() { pictures.push(numbers.count()) }
-    Template { art: og.Art.parse(bytes[art.0..art.1].to_vec())?, light: og.Light.new(), mesh: move mesh, circles: move circles, fonts: move fonts, items: move items, pictures: move pictures }
+    Template { art: og.Art.parse(bytes[art.0..art.1].to_vec())?, light: og.Light.new(), mesh: move mesh, circles: move circles, fonts: move fonts, baked, items: move items, pictures: move pictures }
 }
