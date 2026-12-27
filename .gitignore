@@ -1,11 +1,11 @@
 /out/
 /node_modules/
 /wasm/*.wasm
-/wasm/*.bin
-/wasm/cards.d.mts
+/wasm/bake.d.mts
+/wasm/draw.d.mts
+/wasm/node.d.mts
 /wasm/NOTICE
 /wasm/LICENSE
-/wasm/OFL.txt
 /bench/*.json
 .wrangler/
 /.amp/in/

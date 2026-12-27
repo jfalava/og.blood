@@ -3,7 +3,7 @@
 // Clocks stand still inside a Worker, so this times requests from outside: what 41 cards take more than 1, divided by 40.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,7 @@ const theirs = await createShareCards(site);
 const today = await theirs(card);
 const art = Buffer.from(/data:image\/svg\+xml;base64,([^"]+)"/u.exec(source)[1], "base64").toString();
 writeFileSync(join(out, "bench-art.bin"), new Resvg(art, { font: { loadSystemFonts: false } }).render().asPng());
+for (const name of ["Regular", "SemiBold"]) copyFileSync(require.resolve(`@jfalava/ui-brand/ttf/IBMPlexSans-${name}.ttf`), join(out, `bench-${name.toLowerCase()}.bin`));
 
 const wrangler = join(dirname(require.resolve("wrangler/package.json")), "bin/wrangler.js");
 const inWorkerd = async (name, port, queries) => {

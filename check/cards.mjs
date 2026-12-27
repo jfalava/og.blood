@@ -32,10 +32,17 @@ const random = (n) => {
 const sentence = (n) => Array.from({ length: n }, () => words[random(words.length)]).join(" ");
 for (let i = 0; i < 120; i++) cards.push([i % 2 ? docs : clanka, { path: `/${i}`, title: sentence(1 + (i % 24)), section: i % 3 ? sentence(1 + (i % 11)) : undefined, description: i % 5 ? sentence(1 + random(40)) : undefined }]);
 
-/** What the module takes for a card, as the npm package works it out. */
-export const fields = (site, { path, title, section, description = "" }) => {
+/** What `draw` takes for a card, as @jfalava/ui-og works it out. */
+export const texts = (site, { path, title, section, description = "" }) => {
   const { host, pathname } = new URL(site.url);
   const root = pathname.replace(/\/+$/u, "");
   const home = path.replace(/\/+$/u, "") === root ? site.home : undefined;
-  return [`${host}${path}`, [`${host}${root}`, section].filter(Boolean).join(" / "), home === undefined ? title : site.name, description, home ?? site.name, home !== undefined || site.byline === false ? "" : (site.byline ?? "by JFA")];
+  return {
+    seed: `${host}${path}`,
+    place: [`${host}${root}`, section].filter(Boolean).join(" / "),
+    title: home === undefined ? title : site.name,
+    description,
+    name: home ?? site.name,
+    byline: home !== undefined || site.byline === false ? "" : (site.byline ?? "by JFA"),
+  };
 };

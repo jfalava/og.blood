@@ -40,16 +40,6 @@ if ! [ node_modules/.package-lock.json -nt package-lock.json ]; then
   npm ci --no-audit --no-fund --loglevel error
 fi
 
-# Baking takes half a minute, so only when something it reads has changed.
-baked=true
-for source in bake/art.mjs check/cards.mjs package-lock.json; do
-  for file in art regular semibold; do [ "wasm/$file.bin" -nt "$source" ] || baked=false; done
-done
-if ! $baked; then
-  step "Art and fonts"
-  npm run -s art
-fi
-
-step "WebAssembly modules"
+step "WebAssembly modules and the theme for the checks"
 npm run -s build
 step "Done"

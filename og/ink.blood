@@ -16,9 +16,14 @@ pub struct Ink {
 
 pub fn Ink.new() -> Ink { Ink { marks: Vec.filled<u8>(WIDE * TALL, 0) } }
 
-/// Adds a color, which goes over those before it. There can be up to 5.
+/// Adds a color, which goes over those before it, unless it is the last one again. There can be up to 5.
 pub fn Ink.add_color(mut ink: Ink, rgb: [f32; 3]) {
-    ink.colors.push(to_ycc(rgb))
+    let color = to_ycc(rgb)
+    if ink.colors.len() > 0 {
+        let last = ink.colors[ink.colors.len() - 1]
+        if last[0] == color[0] && last[1] == color[1] && last[2] == color[2] { return }
+    }
+    ink.colors.push(color)
     ink.places.append_copy(Vec.filled<u16>(WIDE * TALL, 0))
 }
 

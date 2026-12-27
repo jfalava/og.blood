@@ -1,57 +1,34 @@
 namespace og.card
 
-/// Everything that cards have in common, which takes much longer to load than a card takes to draw.
-pub struct Renderer {
-    priv fonts: Fonts
-    priv art: og.Art
-    priv light: og.Light
-}
-
-priv const WIDE: f64 = 440.0
-priv const TALL: f64 = 630.0
-
-/// Colors of `@jfalava/ui-brand`: its purples, its bronze and the dark background, which is also behind the mesh.
-priv const PALETTE: [[f32; 3]; 4] = [[118.0, 32.0, 146.0], [150.0, 62.0, 9.0], [57.0, 21.0, 81.0], [27.0, 25.0, 36.0]]
-priv const FOREGROUND: [f32; 3] = [56.0, 33.0, 50.0]
-priv const MUTED: [f32; 3] = [137.0, 64.0, 25.0]
-priv const LIGHT_TEXT: [f32; 3] = [247.0, 214.0, 149.0]
-priv const BYLINE_OPACITY: f32 = 0.8
-
-/// Takes the two fonts as TrueType files, and the art as `bake/art.mjs` writes it.
-pub fn Renderer.new(regular: [u8], semibold: [u8], art: [u8]) -> Renderer fails { og.Error } {
-    Renderer {
-        fonts: Fonts { regular: og.Font.parse(regular.to_vec())?, semibold: og.Font.parse(semibold.to_vec())? }
-        art: og.Art.parse(art.to_vec())?
-        light: og.Light.new()
-    }
-}
-
 /// Draws a card as a JPEG file.
-pub fn Renderer.draw(renderer: Renderer, card: Card) -> Vec<u8> {
-    let fonts: Fonts = renderer.fonts
-    let layout = card.layout(fonts)
+pub fn Theme.draw(theme: Theme, card: Card) -> Vec<u8> {
+    let layout = card.layout(theme)
     let ink = og.Ink.new()
-    ink.add_color(MUTED)
-    ink.draw(fonts.regular, layout.place, 1.0)
-    ink.draw(fonts.regular, layout.description, 1.0)
-    ink.add_color(FOREGROUND)
-    ink.draw(fonts.semibold, layout.title, 1.0)
-    ink.add_color(LIGHT_TEXT)
-    ink.draw(fonts.semibold, layout.name, 1.0)
-    ink.draw(fonts.regular, layout.byline, BYLINE_OPACITY)
-    renderer.art.draw(og.blur_blobs(renderer.light, blobs(card.seed), PALETTE[3]), ink)
+    // Texts of one color next to each other share it, which saves time.
+    draw_text(mut ink, theme.regular, theme.place, layout.place)
+    draw_text(mut ink, theme.regular, theme.description, layout.description)
+    draw_text(mut ink, theme.semibold, theme.title, layout.title)
+    draw_text(mut ink, theme.semibold, theme.name, layout.name)
+    draw_text(mut ink, theme.regular, theme.byline, layout.byline)
+    theme.art.draw(og.blur_blobs(theme.light, blobs(theme.mesh, card.seed), theme.mesh.background), ink)
 }
 
-/// The circles behind the blur. The same seed gives the same ones as in `@jfalava/ui-og`.
-pub fn blobs(seed: str) -> Vec<og.Blob> {
+priv fn draw_text(mut ink: og.Ink, font: og.Font, look: Look, placed: [og.Placed]) {
+    ink.add_color(look.color)
+    ink.draw(font, placed, look.opacity)
+}
+
+/// The circles behind the blur. The same seed always gives the same ones.
+priv fn blobs(mesh: Mesh, seed: str) -> Vec<og.Blob> {
     let random = Random.new(seed)
+    let (wide, tall) = ((og.PANEL * 8).to_f64(), og.HEIGHT.to_f64())
     let out: Vec<og.Blob> = []
-    for _ in 0..5 {
-        let color = PALETTE[(random.next() * 4.0).to_u64()]
-        let x = round(random.next() * WIDE)
-        let y = round(random.next() * TALL)
-        let radius = round((0.25 + random.next() * 0.35) * TALL)
-        let opacity = round((0.55 + random.next() * 0.4) * 100.0) / 100.0
+    for _ in 0..mesh.circles {
+        let color = mesh.colors[(random.next() * mesh.colors.len().to_f64()).to_u64()]
+        let x = round(random.next() * wide)
+        let y = round(random.next() * tall)
+        let radius = round((mesh.radius.0 + random.next() * mesh.radius.1) * tall)
+        let opacity = round((mesh.opacity.0 + random.next() * mesh.opacity.1) * 100.0) / 100.0
         out.push(og.Blob { x: x.to_f32(), y: y.to_f32(), radius: radius.to_f32(), opacity: opacity.to_f32(), color })
     }
     out

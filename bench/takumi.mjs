@@ -1,8 +1,8 @@
 // The second card of the checks in Takumi. `art.png` is ui-og's finished art, so that Takumi has to draw as little as og.blood.
 import init, { Renderer } from "@takumi-rs/wasm";
 import wasm from "@takumi-rs/wasm/takumi_wasm_bg.wasm";
-import regular from "../wasm/regular.bin";
-import semibold from "../wasm/semibold.bin";
+import regular from "../out/bench-regular.bin";
+import semibold from "../out/bench-semibold.bin";
 import art from "../out/bench-art.bin";
 
 const box = (style, children) => ({ type: "container", style, children });

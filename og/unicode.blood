@@ -151,15 +151,14 @@ pub fn uppercase(text: str) -> str {
     out
 }
 
-/// `text` without emoji, for fonts that have none: pictographs, flags, skin tones and what turns characters into emoji, and the
-/// joiner after any of them. A few pictographs that IBM Plex Sans draws as text stay.
-pub fn without_emoji(text: str) -> str {
+/// `text` without emoji: pictographs, flags, skin tones and what turns characters into emoji, and the joiner after any of them.
+/// Pictographs that `font` draws as text stay, such as ©.
+pub fn without_emoji(text: str, font: Font) -> str {
     let out = ""
     let cut = false
     for c in text.chars() {
         if cut && c == 0x200d { cut = false; continue }
-        let plain = c == 0xa9 || c == 0xae || c == 0x203c || c == 0x2049 || c == 0x2122 || (c >= 0x2194 && c <= 0x2199) || c == 0x21a9 || c == 0x21aa || c == 0x274c
-        cut = c >= 0xa9 && ((is_pictograph(c) && !plain) || (c >= 0x1f1e6 && c <= 0x1f1ff) || (c >= 0x1f3fb && c <= 0x1f3ff)
+        cut = c >= 0xa9 && ((is_pictograph(c) && font.glyph(c + 0) == 0) || (c >= 0x1f1e6 && c <= 0x1f1ff) || (c >= 0x1f3fb && c <= 0x1f3ff)
             || c == 0xfe0e || c == 0xfe0f || c == 0x20e3 || (c >= 0xe0020 && c <= 0xe007f))
         if !cut { out.push_char(c) }
     }

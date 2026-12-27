@@ -3,13 +3,13 @@ namespace og
 /// Pixels across the card and down. The last row of blocks reaches two pixels past it.
 pub const WIDTH: u64 = 1200
 pub const HEIGHT: u64 = 630
-/// Blocks of 8 by 8 pixels: across the paper, across the card, and down.
+/// Blocks of 8 by 8 pixels: across the paper, across the card, down, and across the panel.
 priv const PAPER: u64 = 95
 priv const WIDE: u64 = 150
 priv const TALL: u64 = 79
-priv const PANEL: u64 = 55
+pub const PANEL: u64 = 55
 
-/// The part of a card that never changes, as `bake/art.mjs` writes it. The fields are where its parts start.
+/// The part of a card that never changes, as `wasm/bake.mjs` writes it. The fields are where its parts start.
 pub struct Art {
     priv bytes: Vec<u8>
     /// Everything before the picture in a JPEG file.

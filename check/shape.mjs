@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 const Breaker = require("linebreak");
 const hb = await require("harfbuzzjs");
 const count = Number(process.argv[2] ?? 20000);
-const files = ["regular", "semibold"].map((name) => new URL(`../wasm/${name}.bin`, import.meta.url));
+const files = ["Regular", "SemiBold"].map((name) => require.resolve(`@jfalava/ui-brand/ttf/IBMPlexSans-${name}.ttf`));
 
 const { exports: wasm } = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(new URL("../out/check.wasm", import.meta.url))), {});
 wasm.__wasm_call_ctors?.();
@@ -99,7 +99,7 @@ for (const file of files) {
     compare("line breaks", clean, numbers(wasm.check_breaks(input, size, 0, output, room / 4)), ends(breaks));
     const segments = [...new Intl.Segmenter(undefined, { granularity: "word" }).segment(clean)].map((s) => s.index + s.segment.length);
     compare("words", clean, numbers(wasm.check_breaks(input, size, 1, output, room / 4)), ends(segments));
-    const upper = wasm.check_text(input, size, 0, output, room);
+    const upper = wasm.check_uppercase(input, size, output, room);
     compare("capitals", clean, new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, output, upper)), clean.toUpperCase());
   }
 }

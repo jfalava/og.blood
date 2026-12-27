@@ -1,4 +1,4 @@
-/// The share card of jfa.dev and its sites, as `@jfalava/ui-og` draws it.
+/// A share card: a paper with a place, title and description, next to a panel with a blurred mesh and a name. A theme has the rest.
 Package {
     name: "og.card"
     version: "0.1.0"

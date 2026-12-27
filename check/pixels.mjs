@@ -4,12 +4,14 @@
 // times, which shows as bands, and tells from only 4 by 4 points how much of a pixel text covers, and Satori rounds outlines to
 // 0.1 px. So the reference has a mesh in full precision, and resvg draws the outlines of check/layout.mjs, which are where Satori
 // has them, four times larger. What counts as close is how close sharp gets with the same settings.
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { createShareCards as ours } from "../wasm/node.mjs";
-import { cards } from "./cards.mjs";
+import { loadTheme } from "../wasm/node.mjs";
+import { cards, texts } from "./cards.mjs";
 import { outlines } from "./outlines.mjs";
 
 const require = createRequire(import.meta.url);
+const draw = loadTheme(readFileSync(new URL("../out/theme.bin", import.meta.url)));
 const sharp = require("sharp");
 const resvg = require("@resvg/resvg-js");
 const { Resvg } = resvg;
@@ -139,7 +141,7 @@ for (const [i, [site, card]] of cards.slice(0, Number(process.argv[2] ?? 24)).en
     return `<path d="${d}" fill="${["#894019", "#382132", "#894019", "#f7d695", "#f7d695"][i]}" opacity="${i === 4 ? 0.8 : 1}"/>`;
   });
   const wanted = make((back) => `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}"><image width="${WIDTH}" height="${HEIGHT}" href="data:image/svg+xml;base64,${back}"/>${paths.join("")}</svg>`, 4);
-  const file = ours(site)(card);
+  const file = draw(texts(site, card));
   const pixels = await sharp(file).removeAlpha().raw().toBuffer();
   const best = await encoded(wanted);
   const coarse = make((back) => source.replace(ART.exec(source)[1], back), 1);
