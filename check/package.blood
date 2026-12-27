@@ -1,4 +1,4 @@
-/// Exports that let `check/*.mjs` compare the parts of a card with the libraries that draw today's.
+/// Exports that let `check/*.ts` compare the parts of a card with the libraries that draw today's.
 Package {
     name: "og.check"
     version: "0.1.0"

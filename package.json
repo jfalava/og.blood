@@ -3,21 +3,38 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "mkdir -p out && blood build og.wasm.c_open --emit cdylib --target wasm32-unknown-unknown -o wasm/og.wasm && blood build og.picture.c_read --emit cdylib --target wasm32-unknown-unknown -o wasm/picture.wasm && blood build og.check.c_font --emit cdylib --target wasm32-unknown-unknown -o out/check.wasm && node check/bake.mjs",
-    "check": "node check/shape.mjs && node check/layout.mjs && node check/pictures.mjs && node check/pixels.mjs",
-    "bench": "node bench/run.mjs",
-    "pack": "cp LICENSE NOTICE wasm/ && rm -f wasm/bake.d.mts wasm/draw.d.mts wasm/node.d.mts wasm/node-pictures.d.mts wasm/picture.d.mts && tsc wasm/draw.mjs wasm/bake.mjs --allowJs --declaration --emitDeclarationOnly --target esnext --module nodenext --lib esnext,dom --outDir wasm && npm pack ./wasm --pack-destination out"
+    "bench": "node bench/run.ts",
+    "build": "mkdir -p out && blood build og.wasm.c_open --emit cdylib --target wasm32-unknown-unknown -o wasm/og.wasm && blood build og.picture.c_read --emit cdylib --target wasm32-unknown-unknown -o wasm/picture.wasm && blood build og.check.c_font --emit cdylib --target wasm32-unknown-unknown -o out/check.wasm && node check/bake.ts",
+    "build:package": "rm -rf out/package && effect-tsgo tsrs wasm/bake.mts wasm/worker.mts wasm/worker-pictures.mts wasm/node.mts modules.d.ts --ignoreConfig --declaration --rewriteRelativeImportExtensions --strict --noUncheckedIndexedAccess --target esnext --module nodenext --lib esnext,dom --types node --outDir out/package && cp LICENSE NOTICE wasm/package.json wasm/README.md wasm/index.d.mts wasm/pictures.d.mts wasm/og.wasm wasm/picture.wasm out/package/ && npm pack ./out/package --pack-destination out",
+    "check": "bun run lint && bun run format:check && bun run typecheck && bun run standard:check",
+    "fix": "bun run lint:fix && bun run format",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "lint": "oxlint --type-aware --type-check",
+    "lint:fix": "oxlint --type-aware --type-check --fix",
+    "prepare": "effect-tsgo patch --no-typescript --tsrs --oxlint",
+    "standard:check": "ts-standard",
+    "test:cards": "blood check && node check/shape.ts && node check/layout.ts && node check/pictures.ts && node check/pixels.ts",
+    "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "devDependencies": {
+    "@cloudflare/oxlint-config": "0.3.0",
+    "@effect/tsgo": "0.79.0",
     "@expo-google-fonts/open-sans": "0.4.2",
     "@expo-google-fonts/playfair-display": "0.4.2",
+    "@jfalava/ts-standard": "0.8.0",
+    "@oxlint/plugins": "1.98.0",
     "@resvg/resvg-js": "2.6.2",
     "@takumi-rs/wasm": "2.24.1",
+    "bun-types": "1.5.0",
     "harfbuzzjs": "0.10.0",
     "linebreak": "1.1.0",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
     "satori": "0.64.3",
     "sharp": "0.35.6",
-    "typescript": "7.1.2",
+    "tsrs": "7.1.0",
     "wrangler": "4.177.0"
-  }
+  },
+  "packageManager": "bun@1.5.0"
 }

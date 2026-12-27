@@ -1,0 +1,274 @@
+// Compares finished cards with what they should look like, worked out with no regard for speed.
+//   node check/pixels.ts [how many cards of each template]
+// The reference blurs the mesh pixel by pixel in full precision, puts it behind the art, and has resvg draw the outlines of
+// check/layout.ts four times larger. sharp reads pictures and makes them fit. What counts as close is how close sharp gets when it writes the reference as JPEG with the same settings.
+// oxlint-disable no-console -- the results go to whoever runs this
+import { readFileSync } from "node:fs";
+import { Resvg } from "@resvg/resvg-js";
+import sharp from "sharp";
+import type { Mesh, Side, Template } from "../wasm/bake.mts";
+import { nth } from "../wasm/draw.mts";
+import { loadTemplate } from "../wasm/node-pictures.mts";
+import { outliner } from "./outlines.ts";
+import type { Segment } from "./outlines.ts";
+import { templates } from "./templates.ts";
+import type { Card } from "./templates.ts";
+
+const linear = (c: number) =>
+  c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4;
+const display = (l: number) => 255 * (l <= 0.0031308 ? l * 12.92 : 1.055 * l ** (1 / 2.4) - 0.055);
+const rgb = (hex: string) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+
+/** The circles that a seed gives: FNV-1a over it, then mulberry32. */
+const circlesOf = ({ colors, circles, width, height, radius, opacity }: Mesh, seed: string) => {
+  let state = 2_166_136_261;
+  for (const c of seed) {
+    state = Math.imul(state ^ c.charCodeAt(0), 16_777_619);
+  }
+  const next = () => {
+    state = (state + 0x6d_2b_79_f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t = (t + Math.imul(t ^ (t >>> 7), t | 61)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+  return Array.from({ length: circles }, () => ({
+    color: [...rgb(nth(colors, Math.floor(next() * colors.length))), 1],
+    cx: Math.round(next() * width),
+    cy: Math.round(next() * height),
+    r: Math.round(radius[0] + next() * radius[1]),
+    opacity: Math.round((opacity[0] + next() * opacity[1]) * 100) / 100,
+  }));
+};
+
+/** The color of a mesh at a pixel of it. As browsers and resvg do, three boxes in linear light stand in for a Gaussian blur. */
+const meshOf = (mesh: Mesh, seed: string) => {
+  const margin = Math.ceil(mesh.blur * 3);
+  const [wide, tall] = [mesh.width + 2 * margin, mesh.height + 2 * margin];
+  const plane = () => new Float64Array(wide * tall);
+  const alpha = plane();
+  const planes = [plane(), plane(), plane(), alpha];
+  for (const { color, cx, cy, r, opacity } of circlesOf(mesh, seed)) {
+    for (let y = 0; y < tall; y++) {
+      for (let x = 0; x < wide; x++) {
+        const cover =
+          Math.min(
+            1,
+            Math.max(0, r - Math.hypot(x + 0.5 - margin - cx, y + 0.5 - margin - cy) + 0.5),
+          ) * opacity;
+        if (cover > 0) {
+          const i = y * wide + x;
+          planes.forEach((plane, q) => {
+            plane[i] = nth(color, q) * cover + nth(plane, i) * (1 - cover);
+          });
+        }
+      }
+    }
+  }
+  for (const plane of planes.slice(0, 3)) {
+    for (let i = 0; i < plane.length; i++) {
+      const cover = nth(alpha, i);
+      if (cover > 0) {
+        plane[i] = linear(nth(plane, i) / cover) * cover;
+      }
+    }
+  }
+  // Three boxes of an odd width, and as many of the next one as it takes for the blur's variance.
+  let low = Math.floor(Math.sqrt(4 * mesh.blur ** 2 + 1));
+  if (low % 2 === 0) {
+    low--;
+  }
+  const wider = Math.round(
+    (12 * mesh.blur ** 2 - 3 * (low ** 2 - 1)) / ((low + 2) ** 2 - low ** 2),
+  );
+  const line = new Float64Array(Math.max(wide, tall));
+  const blur = (plane: Float64Array, from: number, step: number, count: number) => {
+    for (const size of [0, 1, 2].map((i) => (i < wider ? low + 2 : low))) {
+      const reach = (size - 1) / 2;
+      let sum = 0;
+      for (let i = 0; i < count; i++) {
+        line[i] = nth(plane, from + i * step);
+      }
+      for (let i = 0; i < reach; i++) {
+        sum += nth(line, i);
+      }
+      for (let i = 0; i < count; i++) {
+        sum +=
+          (i + reach < count ? nth(line, i + reach) : 0) -
+          (i > reach ? nth(line, i - reach - 1) : 0);
+        plane[from + i * step] = sum / size;
+      }
+    }
+  };
+  for (const plane of planes) {
+    for (let y = 0; y < tall; y++) {
+      blur(plane, y * wide, 1, wide);
+    }
+    for (let x = 0; x < wide; x++) {
+      blur(plane, x, wide, tall);
+    }
+  }
+  const background = rgb(mesh.background);
+  return (x: number, y: number, q: number) => {
+    const i = (y + margin) * wide + x + margin;
+    const cover = nth(alpha, i);
+    return (
+      nth(background, q) * (1 - cover) +
+      (cover > 0 ? display(nth(nth(planes, q), i) / cover) * cover : 0)
+    );
+  };
+};
+
+/** A side in px, which is what those of the pictures in the templates here are. */
+const px = (side: Side | undefined) => {
+  if (typeof side !== "number") {
+    throw new Error("the reference only knows sides in px");
+  }
+  return side;
+};
+
+/** Puts the pictures of a card on its pixels. */
+const addPictures = async (plain: Float64Array, { width, pictures }: Template, card: Card) => {
+  for (const [
+    name,
+    { left, top, bottom, width: wide, height: tall, radius = 0, fit = "cover" },
+  ] of Object.entries(pictures ?? {})) {
+    const file = card[name];
+    if (!file) {
+      continue;
+    }
+    const [fromLeft, fromTop] = [px(left), top === undefined ? px(bottom) - tall : px(top)];
+    const mask = `<svg xmlns="http://www.w3.org/2000/svg" width="${wide}" height="${tall}"><rect width="${wide}" height="${tall}" rx="${radius}"/></svg>`;
+    const shape = new Resvg(mask).render().pixels;
+    const pixels = await sharp(file)
+      .ensureAlpha()
+      .resize(wide, tall, { fit, background: "#0000", fastShrinkOnLoad: false })
+      .raw()
+      .toBuffer();
+    for (let y = 0; y < tall; y++) {
+      for (let x = 0; x < Math.min(wide, width - fromLeft); x++) {
+        const [from, to] = [(y * wide + x) * 4, ((fromTop + y) * width + fromLeft + x) * 3];
+        const cover = (nth(pixels, from + 3) * nth(shape, from + 3)) / 255 ** 2;
+        for (let q = 0; q < 3; q++) {
+          const under = nth(plain, to + q);
+          plain[to + q] = under + (nth(pixels, from + q) - under) * cover;
+        }
+      }
+    }
+  }
+};
+
+const FINE = 4;
+/** A card as it should be. */
+const reference = async (
+  template: Template,
+  card: Card,
+  outlines: Map<string, Segment[]>,
+  seed: string,
+) => {
+  const { width, height, art, mesh, texts } = template;
+  const { black, white } = ArrayBuffer.isView(art) ? { black: art, white: art } : art;
+  const behind = mesh && meshOf(mesh, seed);
+  const plain = new Float64Array(width * height * 3);
+  for (let i = 0; i < width * height; i++) {
+    for (let q = 0; q < 3; q++) {
+      const dark = nth(black, i * 4 + q);
+      const show = nth(white, i * 4 + q) - dark;
+      plain[i * 3 + q] =
+        dark +
+        (show > 0 && mesh && behind
+          ? (behind((i % width) - mesh.x, Math.floor(i / width) - mesh.y, q) * show) / 255
+          : 0);
+    }
+  }
+  await addPictures(plain, template, card);
+  const paths = Object.entries(texts).map(
+    ([name, { color, opacity = 1 }]) =>
+      `<path d="${(outlines.get(name) ?? []).map(([kind = 0, ...points]) => "MLQ".charAt(kind) + points.join(" ")).join("")}" fill="${color}" opacity="${opacity}"/>`,
+  );
+  // The texts over black and over white tell their color and how much they cover.
+  const over = (fill: string) => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="${fill}"/>${paths.join("")}</svg>`;
+    const large = new Resvg(svg, {
+      font: { loadSystemFonts: false },
+      fitTo: { mode: "zoom", value: FINE },
+    }).render().pixels;
+    const out = new Float64Array(width * height * 3);
+    for (let y = 0; y < height * FINE; y++) {
+      for (let x = 0; x < width * FINE; x++) {
+        for (let q = 0; q < 3; q++) {
+          const to = (Math.floor(y / FINE) * width + Math.floor(x / FINE)) * 3 + q;
+          out[to] = nth(out, to) + nth(large, (y * width * FINE + x) * 4 + q) / FINE ** 2;
+        }
+      }
+    }
+    return out;
+  };
+  const [dark, bright] = [over("#000"), over("#fff")];
+  return plain.map((value, i) => nth(dark, i) + (value * (nth(bright, i) - nth(dark, i))) / 255);
+};
+
+const loss = (pixels: Uint8Array, wanted: Float64Array) =>
+  10 *
+  Math.log10(
+    (255 ** 2 * pixels.length) /
+      pixels.reduce((sum, value, i) => sum + (value - nth(wanted, i)) ** 2, 0),
+  );
+/** The largest difference between the averages of 8 by 8 pixels, which is what a wrong color or place would show in. */
+const drift = (pixels: Uint8Array, wanted: Float64Array, width: number, height: number) => {
+  let most = 0;
+  for (let y = 0; y + 8 <= height; y += 8) {
+    for (let x = 0; x + 8 <= width; x += 8) {
+      for (let q = 0; q < 3; q++) {
+        let sum = 0;
+        for (let i = 0; i < 64; i++) {
+          const at = ((y + (i >> 3)) * width + x + (i & 7)) * 3 + q;
+          sum += nth(pixels, at) - nth(wanted, at);
+        }
+        most = Math.max(most, Math.abs(sum) / 64);
+      }
+    }
+  }
+  return most;
+};
+
+let failed = 0;
+for (const { name, template, cards } of templates) {
+  const { width, height } = template;
+  const draw = loadTemplate(readFileSync(new URL(`../out/${name}.bin`, import.meta.url)));
+  const outlines = outliner(name);
+  for (const [i, card] of cards.slice(0, Number(process.argv[2] ?? 8)).entries()) {
+    const seed = `example.com/${name}/${i}`;
+    const wanted = await reference(template, card, outlines(card), seed);
+    const file = draw(card, seed);
+    const { data: pixels, info } = await sharp(file)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    if (info.width !== width || info.height !== height) {
+      throw new Error(`${name} is ${info.width} by ${info.height}`);
+    }
+    const theirs = await sharp(Uint8Array.from(wanted, Math.round), {
+      raw: { width, height, channels: 3 },
+    })
+      .jpeg({ quality: 90, chromaSubsampling: "4:4:4" })
+      .toBuffer();
+    const best = await sharp(theirs).raw().toBuffer();
+    const [ours, sharps, off] = [
+      loss(pixels, wanted),
+      loss(best, wanted),
+      drift(pixels, wanted, width, height),
+    ];
+    // Letters of overlapping parts, such as the d of Playfair Display, are up to 3.5 levels off where the edges of two parts meet: how
+    // much both cover of a pixel gets added up there.
+    const bad = sharps - ours > 0.5 || off > 4;
+    if (bad) {
+      failed++;
+    }
+    console.log(
+      `${bad ? "BAD " : ""}${name} ${i}: ${ours.toFixed(1)} dB, sharp ${sharps.toFixed(1)}; blocks up to ${off.toFixed(2)} levels off, sharp ${drift(best, wanted, width, height).toFixed(2)}; ${file.length} bytes, sharp ${theirs.length}`,
+    );
+  }
+}
+if (failed) {
+  process.exit(1);
+}

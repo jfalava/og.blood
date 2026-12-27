@@ -3,10 +3,10 @@
   "version": "0.4.0",
   "description": "Draws share cards (OpenGraph images) of your own design in WebAssembly, on Cloudflare Workers, Node.js and Bun. Written in Blood.",
   "keywords": [
+    "cloudflare-workers",
     "og-image",
     "opengraph",
     "share-card",
-    "cloudflare-workers",
     "wasm"
   ],
   "license": "MIT AND Unicode-3.0",
@@ -15,6 +15,23 @@
     "url": "git+https://github.com/jfalava/og.blood.git",
     "directory": "wasm"
   },
+  "files": [
+    "bake.mjs",
+    "bake.d.mts",
+    "draw.mjs",
+    "draw.d.mts",
+    "index.d.mts",
+    "node.mjs",
+    "node-pictures.mjs",
+    "picture.mjs",
+    "picture.d.mts",
+    "pictures.d.mts",
+    "picture.wasm",
+    "worker.mjs",
+    "worker-pictures.mjs",
+    "og.wasm",
+    "NOTICE"
+  ],
   "type": "module",
   "sideEffects": false,
   "exports": {
@@ -34,23 +51,6 @@
     },
     "./package.json": "./package.json"
   },
-  "files": [
-    "bake.mjs",
-    "bake.d.mts",
-    "draw.mjs",
-    "draw.d.mts",
-    "index.d.mts",
-    "node.mjs",
-    "node-pictures.mjs",
-    "picture.mjs",
-    "picture.d.mts",
-    "pictures.d.mts",
-    "picture.wasm",
-    "worker.mjs",
-    "worker-pictures.mjs",
-    "og.wasm",
-    "NOTICE"
-  ],
   "publishConfig": {
     "access": "public"
   }

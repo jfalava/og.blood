@@ -1,4 +1,4 @@
-// Written by bake/unicode.mjs from Unicode 17.0 and npm's linebreak 1.1.0. Don't edit.
+// Written by bake/unicode.ts from Unicode 17.0 and npm's linebreak 1.1.0. Don't edit.
 namespace og
 
 /// Where a run of characters with the same properties starts, times 2048, plus those properties: the class for words times 128,

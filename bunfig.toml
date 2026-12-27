@@ -1,0 +1,8 @@
+[install]
+minimumReleaseAge = 86400
+minimumReleaseAgeExcludes = [
+  # A ts-standard release would otherwise wait a day before it installs.
+  "@jfalava/ts-standard",
+  # Tracks packageManager, which can move on the day Bun releases.
+  "bun-types",
+]

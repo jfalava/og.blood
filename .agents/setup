@@ -35,14 +35,19 @@ if [ ${#packages[@]} -gt 0 ]; then
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${packages[@]}" > /dev/null
 fi
 
-if ! [ node_modules/.package-lock.json -nt package-lock.json ]; then
-  step "npm packages"
-  npm ci --no-audit --no-fund --loglevel error
+# The Bun that package.json pins. ~/.local/bin comes before the orb's own Bun.
+bun=$(jq -r '.packageManager | ltrimstr("bun@")' package.json)
+if [ "$("$HOME/.local/bin/bun" --version 2> /dev/null)" != "$bun" ]; then
+  step "Bun $bun"
+  curl -fsSL --compressed https://bun.sh/install | BUN_INSTALL="$HOME/.local" bash -s "bun-v$bun"
 fi
+
+step "npm packages"
+bun install --frozen-lockfile
 
 step "Blood packages"
 blood pkg fetch
 
 step "WebAssembly modules and the templates for the checks"
-npm run -s build
+bun run build
 step "Done"

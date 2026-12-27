@@ -1,4 +1,4 @@
-/// Everything about a card but what it says: its size, art, mesh and fonts, and where its texts and pictures go. `wasm/bake.mjs` writes it as one file.
+/// Everything about a card but what it says: its size, art, mesh and fonts, and where its texts and pictures go. `wasm/bake.mts` writes it as one file.
 namespace og.card
 
 /// Where a side of a text or picture is: at `at` px, that far from another one, or up to its size.
@@ -73,7 +73,7 @@ pub struct Template {
     priv pictures: Vec<u64>
 }
 
-/// The numbers of a template, in the order that `wasm/bake.mjs` writes them.
+/// The numbers of a template, in the order that `wasm/bake.mts` writes them.
 priv struct Numbers {
     values: Vec<f64>
     at: u64 = 0

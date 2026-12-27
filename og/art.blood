@@ -1,6 +1,6 @@
 namespace og
 
-/// The part of a card that never changes, as `wasm/bake.mjs` writes it. Offsets are from the start of `bytes`.
+/// The part of a card that never changes, as `wasm/bake.mts` writes it. Offsets are from the start of `bytes`.
 pub struct Art {
     priv bytes: Vec<u8>
     /// In px, and in blocks of 8 by 8 px. The last blocks may reach past the card.
