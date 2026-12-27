@@ -1,6 +1,10 @@
-// Compares cards that bring a font themselves with those of a template that has the same font, which have to have the same bytes.
+// Compares cards that bring a font themselves with those of a template that has the same font, which have to have the same bytes. Also draws
+// a character with a mirrored part.
 //   node check/fonts.ts
 // oxlint-disable no-console -- the results go to whoever runs this
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import sharp from "sharp";
 import { bake } from "../wasm/bake.mts";
 import { loadTemplate } from "../wasm/node.mts";
 import { nth } from "../wasm/draw.mts";
@@ -64,6 +68,46 @@ for (const [run, wanted] of errors) {
   expect(wanted.test(found), `the error ${String(wanted)} was: ${found}`);
 }
 expect(same(brought(card, "", { ja, zh }), baked(card, "")), "a card after errors");
+
+// Kulim Park has a plus of two dashes. With the second one mirrored, and on the right of the first, the two touch in the middle of a pixel.
+// Moved to the left, they cover the same place in opposite directions, which makes a hole in browsers too.
+const kulim = readFileSync(
+  createRequire(import.meta.url).resolve(
+    "@expo-google-fonts/kulim-park/400Regular/KulimPark_400Regular.ttf",
+  ),
+);
+const turned = kulim.indexOf(Buffer.from("0256000300004000c0000000", "hex"));
+for (const [offset, open] of [
+  [1090, []],
+  [840, [33, 51]],
+] satisfies [number, number[]][]) {
+  const mirrored = Buffer.from(kulim);
+  [offset, 0, -0x40_00, 0, 0, 0x40_00].forEach((v, i) => mirrored.writeInt16BE(v, turned + i * 2));
+  const file = loadTemplate(
+    bake({
+      width: 160,
+      height: 160,
+      art: new Uint8Array(160 * 160 * 4).fill(255),
+      fonts: { mirrored },
+      texts: { dashes: { font: "mirrored", size: 100, color: "#000000", top: 16 } },
+    }),
+  )({ dashes: "+" });
+  const pixels = await sharp(file).greyscale().raw().toBuffer();
+  const dark = Array.from({ length: 160 }, (_, y) => y).filter(
+    (y) => nth(pixels, y * 160 + 15) < 40,
+  );
+  const middle = nth(dark, dark.length >> 1);
+  const [from = 0, to = 0] = open;
+  for (let x = 8; x < (offset - 50) / 10 - 2; x++) {
+    // Close to the hole it can be either.
+    const hole = x >= from && x <= to;
+    if (open.length > 0 && !hole && x > from - 6 && x < to + 6) {
+      continue;
+    }
+    const shade = nth(pixels, middle * 160 + x);
+    expect(hole ? shade > 200 : shade < 40, `${shade} at ${x} with parts at ${offset}`);
+  }
+}
 
 console.log(
   wrong.length > 0

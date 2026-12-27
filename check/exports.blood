@@ -24,6 +24,15 @@ pub fn c_shape(font: u64, text: [u8], spaced: u32, mut out: [i32]) -> u32 {
     n.to_u32()
 }
 
+/// The outline of a glyph in font units, in the form that `check_layout` has. Down is positive. Returns how many numbers that is.
+@export("check_outline")
+pub fn c_outline(font: u64, glyph: u32, mut out: [f32]) -> u32 {
+    let outline = std.hot.with_box<og.Font, Vec<og.Segment>>(font, { f => f.outline(glyph) })
+    let n: u64 = 0
+    for s in outline { n = add_segment(s, 0.0, 0.0, 1.0, mut out, n) }
+    n.to_u32()
+}
+
 /// Where lines can break in `text`, by character, or where words end. Returns how many places that is.
 @export("check_breaks")
 pub fn c_breaks(text: [u8], words: u32, mut out: [u32]) -> u32 {
@@ -56,18 +65,22 @@ priv fn add_outlines(fonts: [og.Font], placed: [og.Placed], mut out: [f32], from
     for p in placed {
         let font: og.Font = fonts[p.face.to_u64()]
         let scale = p.size / font.units.to_f32()
-        for s in font.outline(p.glyph) {
-            out[n] = if s.kind is .Move { 0.0 } else if s.kind is .Line { 1.0 } else { 2.0 }
-            if s.kind is .Curve {
-                out[n + 1] = p.x + s.cx * scale
-                out[n + 2] = p.y - s.cy * scale
-                n += 2
-            }
-            out[n + 1] = p.x + s.x * scale
-            out[n + 2] = p.y - s.y * scale
-            n += 3
-        }
+        for s in font.outline(p.glyph) { n = add_segment(s, p.x, p.y, scale, mut out, n) }
     }
     out[from] = (n - from - 1).to_f32()
     n
+}
+
+/// `x` and `y` are where the glyph starts on the baseline. Down is positive.
+priv fn add_segment(s: og.Segment, x: f32, y: f32, scale: f32, mut out: [f32], from: u64) -> u64 {
+    let n = from
+    out[n] = if s.kind is .Move { 0.0 } else if s.kind is .Line { 1.0 } else { 2.0 }
+    if s.kind is .Curve {
+        out[n + 1] = x + s.cx * scale
+        out[n + 2] = y - s.cy * scale
+        n += 2
+    }
+    out[n + 1] = x + s.x * scale
+    out[n + 2] = y - s.y * scale
+    n + 3
 }

@@ -33,6 +33,7 @@ declare module "harfbuzzjs" {
   }
   interface Font {
     setScale(x: number, y: number): void;
+    glyphToPath(glyph: number): string;
   }
   interface Glyph {
     readonly g: number;

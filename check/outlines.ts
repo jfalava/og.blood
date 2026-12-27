@@ -25,6 +25,7 @@ interface Check extends Module {
     out: number,
     room: number,
   ) => number;
+  readonly check_outline: (font: bigint, glyph: number, out: number, room: number) => number;
   readonly check_layout: (
     template: number,
     size: number,
@@ -60,6 +61,12 @@ const segments = (values: number[]) => {
     i += size;
   }
   return list;
+};
+
+/** The outline of a glyph in units of its font. Down is positive. */
+export const glyphOutline = (font: bigint, glyph: number) => {
+  const n = wasm.check_outline(font, glyph, out, room);
+  return segments([...new Float32Array(wasm.memory.buffer, out, n)]);
 };
 
 /** A function for the template in out/`name`.bin. By the name of each text, and of each picture, which has none: its outline. */

@@ -8,6 +8,8 @@
         "@cloudflare/oxlint-config": "0.3.0",
         "@effect/tsgo": "0.79.0",
         "@expo-google-fonts/dotgothic16": "0.4.2",
+        "@expo-google-fonts/goldman": "0.4.2",
+        "@expo-google-fonts/kulim-park": "0.4.1",
         "@expo-google-fonts/open-sans": "0.4.2",
         "@expo-google-fonts/playfair-display": "0.4.2",
         "@expo-google-fonts/zcool-xiaowei": "0.4.1",
@@ -121,6 +123,10 @@
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.28.2", "", { "os": "win32", "cpu": "x64" }, "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=="],
 
     "@expo-google-fonts/dotgothic16": ["@expo-google-fonts/dotgothic16@0.4.2", "", {}, "sha512-9/BjSRyB89Gk+mYxpJpIAyOGU3Vlae7mq7GjsIPdAhay3Y13Zwcz4/yf7/LM6UDT151PB2sZKsbsasWQoVpsUA=="],
+
+    "@expo-google-fonts/goldman": ["@expo-google-fonts/goldman@0.4.2", "", {}, "sha512-OXfzGnQ3cMZv76XVsXKHWELlRhw5V3c6H2OLzDPDqSJvdkrz7eYE3IrH2v1iqb2StIHSta5GGvj65SCAQsLjAA=="],
+
+    "@expo-google-fonts/kulim-park": ["@expo-google-fonts/kulim-park@0.4.1", "", {}, "sha512-H3rHK0DfWmeBUJOe/BIbfEeuh3WpCM91Xt2lUrbP8EvUeY8aGmPFinkL/ihxMXW9S4dO4d+9bTaDVeSNRbNA8g=="],
 
     "@expo-google-fonts/open-sans": ["@expo-google-fonts/open-sans@0.4.2", "", {}, "sha512-gvhPqLXYnltWgll3iBwRGUwf5yN2HCh4mgQmFoQ8oU66LTs23oX4N7T3t0BDsKfP/1Z8F8+4c7wSkA11Nnk4kA=="],
 

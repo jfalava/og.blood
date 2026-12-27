@@ -109,10 +109,14 @@ priv fn draw_glyph(mut ink: Ink, font: Font, p: Placed, strength: f32) {
     let blocks = (std.f32.floor(x1 / 8.0).to_i32() - left + 1).to_u64()
     let rows = (std.f32.floor(y1).to_i32() - top + 1).to_u64()
     let stride = blocks * 8 + 4
-    if ink.sums.len() < stride * rows + 4 { ink.sums = Vec.filled<f32>(stride * rows + 4, 0.0) }
-    let (dx, dy) = ((left * 8).to_f32(), top.to_f32())
+    // Edges of mirrored parts have sums of their own below the others, or the two would cancel each other out in pixels that both reach.
+    let split = outline.any({ s => s.mirrored }) && !outline.all({ s => s.mirrored })
+    let below = if split { rows } else { 0 }
+    if ink.sums.len() < stride * (rows + below) + 4 { ink.sums = Vec.filled<f32>(stride * (rows + below) + 4, 0.0) }
+    let dx = (left * 8).to_f32()
     let (px, py) = (0.0f32, 0.0f32)
     for s in outline {
+        let dy = top.to_f32() - (if s.mirrored { below.to_f32() } else { 0.0 })
         let x = s.x - dx
         let y = s.y - dy
         if s.kind is .Line { add_edge(mut ink.sums, stride, px, py, x, y) }
@@ -138,30 +142,51 @@ priv fn draw_glyph(mut ink: Ink, font: Font, p: Placed, strength: f32) {
     for row in 0..rows {
         let y = top + row.to_i32()
         let sum = 0.0f32
+        let other = 0.0f32
         for b in 0..blocks {
             let at = row * stride + b * 8
             let bx = left + b.to_i32()
-            let empty = std.simd.f32x4.splat(0.0)
-            let a = std.simd.f32x4.load_slice(ink.sums, at)
-            let c = std.simd.f32x4.load_slice(ink.sums, at + 4)
-            let flat = std.simd.boolx4.all(a == empty) && std.simd.boolx4.all(c == empty)
-            if flat && std.f32.abs(sum) * strength < 0.5 { continue }
+            let below_at = at + below * stride
+            let flat = is_flat(ink.sums, at) && (!split || is_flat(ink.sums, below_at))
+            if flat && covered(sum, other) * strength < 0.5 { continue }
             if y < 0 || bx < 0 || y >= (ink.tall * 8).to_i32() || bx >= ink.wide.to_i32() {
                 for i in 0..8 { sum += ink.sums[at + i] }
+                if split { for i in 0..8 { other += ink.sums[below_at + i] } }
             } else {
                 let cell = cell_at(mut ink, (y >> 3).to_u64() * ink.wide + bx.to_u64()) + (y & 7).to_u64() * 8
                 for i in 0..8 {
                     sum += ink.sums[at + i]
-                    let cover = (std.f32.min(std.f32.abs(sum), 1.0) * strength + 0.5).to_u32()
+                    if split { other += ink.sums[below_at + i] }
+                    let cover = (covered(sum, other) * strength + 0.5).to_u32()
                     ink.cells[cell + i] = std.num.min(ink.cells[cell + i].to_u32() + cover, 255).to_u8()
                 }
             }
-            std.simd.f32x4.store_slice(empty, mut ink.sums, at)
-            std.simd.f32x4.store_slice(empty, mut ink.sums, at + 4)
+            clear(mut ink.sums, at)
+            clear(mut ink.sums, at + 4)
+            if split { clear(mut ink.sums, below_at); clear(mut ink.sums, below_at + 4) }
         }
-        std.simd.f32x4.store_slice(std.simd.f32x4.splat(0.0), mut ink.sums, row * stride + blocks * 8)
+        clear(mut ink.sums, row * stride + blocks * 8)
+        if split { clear(mut ink.sums, (row + below) * stride + blocks * 8) }
     }
 }
+
+/// How much of a pixel is covered, from the sums of parts that go one way round and of those that go the other way. Where both cover the
+/// same place there is a hole, as in browsers. Two that share a pixel at their edges only do that once they need more room than it has.
+@inline
+priv fn covered(sum: f32, other: f32) -> f32 {
+    if sum * other >= 0.0 { return std.f32.min(std.f32.abs(sum + other), 1.0) }
+    let both = std.f32.min(std.f32.abs(sum), 1.0) + std.f32.min(std.f32.abs(other), 1.0)
+    std.f32.min(both, 2.0f32 - both)
+}
+
+@inline
+priv fn is_flat(sums: [f32], at: u64) -> bool {
+    let empty = std.simd.f32x4.splat(0.0)
+    std.simd.boolx4.all(std.simd.f32x4.load_slice(sums, at) == empty) && std.simd.boolx4.all(std.simd.f32x4.load_slice(sums, at + 4) == empty)
+}
+
+@inline
+priv fn clear(mut sums: [f32], at: u64) { std.simd.f32x4.store_slice(std.simd.f32x4.splat(0.0), mut sums, at) }
 
 /// Where the last color's pixels of a block start in `cells`.
 @inline

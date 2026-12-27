@@ -44,6 +44,8 @@ pub struct Segment {
     pub cy: f32 = 0.0
     pub x: f32
     pub y: f32
+    /// Whether it is of a part that is drawn mirrored, whose outline goes the other way round.
+    pub mirrored: bool = false
 }
 
 @derive(Copy, Eq)
@@ -176,11 +178,35 @@ priv fn advance_of(font: Font, glyph: u32) -> i32 {
 /// The outline of a glyph. Every contour starts with a move and ends where it started.
 pub fn Font.outline(font: Font, glyph: u32) -> Vec<Segment> {
     let out: Vec<Segment> = []
-    add_outline(font, glyph, 0.0, 0.0, 0, mut out)
+    add_outline(font, glyph, Place {}, 0, mut out)
     out
 }
 
-priv fn add_outline(font: Font, glyph: u32, dx: f32, dy: f32, depth: u32, mut out: Vec<Segment>) {
+/// How a part of a glyph is turned and scaled, and then moved: `x` goes to `xx * x + xy * y + dx`, and `y` to `yx * x + yy * y + dy`.
+@derive(Copy)
+priv struct Place {
+    xx: f32 = 1.0
+    xy: f32 = 0.0
+    yx: f32 = 0.0
+    yy: f32 = 1.0
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+}
+
+priv fn Place.move_point(place: Place, x: f32, y: f32) -> (f32, f32) {
+    (place.xx * x + place.xy * y + place.dx, place.yx * x + place.yy * y + place.dy)
+}
+
+/// Where a part goes that has a place `inner` in a part with this one.
+priv fn Place.around(place: Place, inner: Place) -> Place {
+    let (dx, dy) = place.move_point(inner.dx, inner.dy)
+    Place {
+        xx: place.xx * inner.xx + place.xy * inner.yx, xy: place.xx * inner.xy + place.xy * inner.yy
+        yx: place.yx * inner.xx + place.yy * inner.yx, yy: place.yx * inner.xy + place.yy * inner.yy, dx, dy
+    }
+}
+
+priv fn add_outline(font: Font, glyph: u32, place: Place, depth: u32, mut out: Vec<Segment>) {
     let b: [u8] = font.bytes
     let g = glyph.to_u64()
     let (start, end) = if font.long_loca { (u32_at(b, font.loca + g * 4), u32_at(b, font.loca + g * 4 + 4)) }
@@ -189,16 +215,31 @@ priv fn add_outline(font: Font, glyph: u32, dx: f32, dy: f32, depth: u32, mut ou
     let at = font.glyf + start
     let contours = i16_at(b, at)
     if contours < 0 {
-        // Accented letters are made of others. No part of the brand's fonts is scaled or turned.
-        if depth > 4 { return }
+        // Accented letters are made of others, and some fonts mirror a letter or a bracket for another one.
+        if depth > 8 { return }
         let p = at + 10
         loop {
             let flags = u16_at(b, p)
             let part = u16_at(b, p + 2).to_u32()
             let (x, y) = if flags & 1 != 0 { (i16_at(b, p + 4), i16_at(b, p + 6)) } else { (b[p + 4].to_i8().to_i32(), b[p + 5].to_i8().to_i32()) }
-            add_outline(font, part, dx + x.to_f32(), dy + y.to_f32(), depth + 1, mut out)
             p += if flags & 1 != 0 { 8 } else { 6 }
-            p += if flags & 8 != 0 { 2 } else if flags & 64 != 0 { 4 } else if flags & 128 != 0 { 8 } else { 0 }
+            let inner = Place { dx: x.to_f32(), dy: y.to_f32() }
+            if flags & 8 != 0 {
+                inner.xx = scale_at(b, p)
+                inner.yy = inner.xx
+                p += 2
+            } else if flags & 64 != 0 {
+                inner.xx = scale_at(b, p)
+                inner.yy = scale_at(b, p + 2)
+                p += 4
+            } else if flags & 128 != 0 {
+                inner.xx = scale_at(b, p)
+                inner.yx = scale_at(b, p + 2)
+                inner.xy = scale_at(b, p + 4)
+                inner.yy = scale_at(b, p + 6)
+                p += 8
+            }
+            add_outline(font, part, place.around(inner), depth + 1, mut out)
             if flags & 32 == 0 { return }
         }
     }
@@ -215,18 +256,28 @@ priv fn add_outline(font: Font, glyph: u32, dx: f32, dy: f32, depth: u32, mut ou
             p += 1
         }
     }
-    let xs = coordinates(b, flags, count, 2, 16, dx, mut p)
-    let ys = coordinates(b, flags, count, 4, 32, dy, mut p)
+    let xs = coordinates(b, flags, count, 2, 16, mut p)
+    let ys = coordinates(b, flags, count, 4, 32, mut p)
+    for i in 0..count {
+        let (x, y) = place.move_point(xs[i], ys[i])
+        xs[i] = x
+        ys[i] = y
+    }
     let first: u64 = 0
+    let from = out.len()
     for c in 0..contours.to_u64() {
         let end = u16_at(b, at + 10 + c * 2) + 1
         if end > first { add_contour(flags[first..end], xs[first..end], ys[first..end], mut out) }
         first = end
     }
+    if place.xx * place.yy < place.xy * place.yx { for i in from..out.len() { out[i].mirrored = true } }
 }
 
+/// A number with 14 bits after the point.
+priv fn scale_at(b: [u8], at: u64) -> f32 { i16_at(b, at).to_f32() / 16384.0 }
+
 /// One coordinate of every point. `short` and `same` are its bits in the flags.
-priv fn coordinates(b: [u8], flags: [u8], count: u64, short: u8, same: u8, from: f32, mut p: u64) -> Vec<f32> {
+priv fn coordinates(b: [u8], flags: [u8], count: u64, short: u8, same: u8, mut p: u64) -> Vec<f32> {
     let out = Vec.with_capacity<f32>(count)
     let v: i32 = 0
     for i in 0..count {
@@ -238,7 +289,7 @@ priv fn coordinates(b: [u8], flags: [u8], count: u64, short: u8, same: u8, from:
             v += i16_at(b, p)
             p += 2
         }
-        out.push(from + v.to_f32())
+        out.push(v.to_f32())
     }
     out
 }
