@@ -6,7 +6,8 @@
     "art": "node bake/art.mjs && cp node_modules/@jfalava/ui-brand/ttf/IBMPlexSans-Regular.ttf wasm/regular.bin && cp node_modules/@jfalava/ui-brand/ttf/IBMPlexSans-SemiBold.ttf wasm/semibold.bin",
     "build": "mkdir -p out && blood build og.wasm.c_open --emit cdylib --target wasm32-unknown-unknown -o wasm/og.wasm && blood build og.check.c_font --emit cdylib --target wasm32-unknown-unknown -o out/check.wasm",
     "check": "node check/shape.mjs && node check/layout.mjs && node check/pixels.mjs",
-    "bench": "node bench/run.mjs"
+    "bench": "node bench/run.mjs",
+    "pack": "cp LICENSE NOTICE wasm/ && cp node_modules/@jfalava/ui-brand/LICENSES/OFL-1.1-IBM-Plex-Sans.txt wasm/OFL.txt && tsc wasm/cards.mjs --allowJs --declaration --emitDeclarationOnly --target esnext --lib esnext,dom --outDir wasm && npm pack ./wasm --pack-destination out"
   },
   "devDependencies": {
     "@jfalava/ui-brand": "0.6.0",
@@ -16,6 +17,7 @@
     "harfbuzzjs": "0.10.0",
     "linebreak": "1.1.0",
     "sharp": "0.35.6",
-    "wrangler": "4.177.0"
+    "wrangler": "4.177.0",
+    "typescript": "7.1.2"
   }
 }

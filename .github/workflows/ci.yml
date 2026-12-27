@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: ["**"]
+    tags: ["v*"]
   pull_request:
 
 concurrency:
@@ -25,3 +26,62 @@ jobs:
       - run: npm run check
       # Times differ too much between runners for a limit, but this fails if a card can't be drawn in workerd.
       - run: npm run bench
+      - run: npm run pack
+      - name: Tag matches the package version
+        if: github.ref_type == 'tag'
+        run: test "${GITHUB_REF_NAME#v}" = "$(jq -r .version wasm/package.json)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: package
+          path: out/*.tgz
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: package
+      - run: gh release create "$TAG" package/*.tgz --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "The npm package."
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+
+  # Trusted publishing, as in jfalava/jxl.blood: npm exchanges this job's OIDC token for a one-off publish token.
+  # The trusted publisher on npmjs.com names this file, ci.yml.
+  publish:
+    if: github.ref_type == 'tag'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: package
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install --global npm@11.15.0
+      # npm attaches a trusted publisher only to an existing package, so the first version is published by hand.
+      - name: Publish, unless this version is there or the package isn't yet
+        run: |
+          status() { curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@jfalava%2fog$1"; }
+          if [ "$(status)" = 404 ]; then
+            echo "::warning::@jfalava/og isn't on npm yet. Publish the release's .tgz by hand once."
+          elif [ "$(status "/${GITHUB_REF_NAME#v}")" != 200 ]; then
+            npm publish ./package/*.tgz --provenance --access public --ignore-scripts
+          fi

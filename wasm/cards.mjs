@@ -2,8 +2,8 @@
  * @typedef {object} ShareCardSite
  * @property {string | URL} url The site's address, such as `https://clanka.jfa.dev` or `https://jfa.dev/docs`.
  * @property {string} name The site's name in the art panel, such as `CLANKA`.
- * @property {string | false} [byline] Set after the name, lighter. `false` leaves the name alone. Default `"by JFA"`.
- * @property {string} [home] For a site that is one part of a larger one: the card at its root path is titled with `name`, and its
+ * @property {string | false | undefined} [byline] Set after the name, lighter. `false` leaves the name alone. Default `"by JFA"`.
+ * @property {string | undefined} [home] For a site that is one part of a larger one: the card at its root path is titled with `name`, and its
  *   panel shows `home` alone, such as `JFA.dev`. Without it, the root's card is drawn like any page's.
  */
 
@@ -11,8 +11,8 @@
  * @typedef {object} ShareCard
  * @property {string} path The page's path on the site, such as `/souls/traits/`. It seeds the art.
  * @property {string} title
- * @property {string} [section] The page's parent section, printed after the host.
- * @property {string} [description]
+ * @property {string | undefined} [section] The page's parent section, printed after the host.
+ * @property {string | undefined} [description]
  */
 
 /** The module and the files it needs. @typedef {{ module: WebAssembly.Module, regular: BufferSource, semibold: BufferSource, art: BufferSource }} Files */

@@ -2,10 +2,10 @@
 
 Draws share cards (OpenGraph images) in WebAssembly, fast enough for a Cloudflare Worker to make them on request. Written in [Blood](https://github.com/anomalyco/blood).
 
-It draws one card so far: that of [`@jfalava/ui-og`](https://github.com/jfalava/ui), 1200 by 630 pixels, as a JPEG file. It isn't on npm yet.
+It draws one card so far: that of [`@jfalava/ui-og`](https://github.com/jfalava/ui), 1200 by 630 pixels, as a JPEG file. The npm package is [`@jfalava/og`](wasm/README.md).
 
 ```js
-import { createShareCards } from "./wasm/worker.mjs"; // or node.mjs
+import { createShareCards } from "@jfalava/og";
 
 const draw = createShareCards({ url: "https://jfa.dev/docs", name: "JFA.dev" });
 
@@ -37,6 +37,9 @@ npm run art    # half a minute, and only needed once
 npm run build
 npm run check
 npm run bench
+npm run pack   # the npm package, in out/
 ```
+
+To release, raise the version in `wasm/package.json` and push a tag such as `v0.1.0`. CI then makes a GitHub release and publishes to npm.
 
 The mesh is smoother than in ui-og, whose blur rounds to 8 bits at every step and so shows bands. Everything else is meant to look the same.

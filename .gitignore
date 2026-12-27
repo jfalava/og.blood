@@ -5,6 +5,7 @@
 /wasm/cards.d.mts
 /wasm/NOTICE
 /wasm/LICENSE
+/wasm/OFL.txt
 /bench/*.json
 .wrangler/
 /.amp/in/

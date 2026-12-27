@@ -1,0 +1,44 @@
+{
+  "name": "@jfalava/og",
+  "version": "0.1.0",
+  "description": "jfalava's share cards (OpenGraph images) in WebAssembly, for Cloudflare Workers, Node.js and Bun. Written in Blood.",
+  "keywords": [
+    "og-image",
+    "opengraph",
+    "share-card",
+    "cloudflare-workers",
+    "wasm"
+  ],
+  "license": "MIT AND OFL-1.1 AND Unicode-3.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jfalava/og.blood.git",
+    "directory": "wasm"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "workerd": "./worker.mjs",
+      "default": "./node.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "cards.mjs",
+    "cards.d.mts",
+    "index.d.mts",
+    "node.mjs",
+    "worker.mjs",
+    "og.wasm",
+    "art.bin",
+    "regular.bin",
+    "semibold.bin",
+    "NOTICE",
+    "OFL.txt"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
