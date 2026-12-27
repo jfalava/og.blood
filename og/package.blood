@@ -1,0 +1,7 @@
+/// Draws share cards straight to JPEG: text, a blurred mesh and art that was drawn ahead of time. No I/O, no host calls.
+Package {
+    name: "og"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

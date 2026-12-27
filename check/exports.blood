@@ -1,0 +1,84 @@
+namespace og.check
+
+/// Keeps a font, and returns a handle for the others, or 0.
+@export("check_font")
+pub fn c_font(file: [u8]) -> u64 {
+    let font = try { og.Font.parse(file.to_vec())? } catch { og.Error.Malformed => return 0 }
+    std.hot.box_new<og.Font>(move font)
+}
+
+/// Glyph, first character, advance and offsets of every visible glyph in `text`. Returns how many numbers that is.
+@export("check_shape")
+pub fn c_shape(font: u64, text: [u8], spaced: u32, mut out: [i32]) -> u32 {
+    let line = og.Line.from_text(text.to_str() ?? "")
+    let glyphs = std.hot.with_box<og.Font, Vec<og.Glyph>>(font, { f => f.shape(line.codes, 0, line.codes.len(), spaced == 1) })
+    let n: u64 = 0
+    for g in glyphs {
+        out[n] = if g.hidden { -1 } else { g.id.to_i32() }
+        out[n + 1] = g.from.to_i32()
+        out[n + 2] = g.advance
+        out[n + 3] = g.dx
+        out[n + 4] = g.dy
+        n += 5
+    }
+    n.to_u32()
+}
+
+/// Where lines can break in `text`, by character, or where words end. Returns how many places that is.
+@export("check_breaks")
+pub fn c_breaks(text: [u8], words: u32, mut out: [u32]) -> u32 {
+    let line = og.Line.from_text(text.to_str() ?? "")
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < line.codes.len() {
+        at = if words == 1 { og.next_word(line.codes, at, line.codes.len()) } else { og.next_break(line.codes, at, line.codes.len()) }
+        out[n] = at.to_u32()
+        n += 1
+    }
+    n.to_u32()
+}
+
+/// `text` in capitals, or without emoji.
+@export("check_text")
+pub fn c_text(text: [u8], emoji: u32, mut out: [u8]) -> u32 {
+    let from = text.to_str() ?? ""
+    let to = if emoji == 1 { og.without_emoji(from) } else { og.uppercase(from) }
+    for i in 0..to.len() { out[i] = to.byte(i) }
+    to.len().to_u32()
+}
+
+/// Outlines of a card's texts, in px: for each text the number of its values, then for each segment 0 for a move, 1 for a line or
+/// 2 for a curve, and its points. `fields` has the texts of the card one after another, each ending where `ends` says.
+@export("check_layout")
+pub fn c_layout(regular: [u8], semibold: [u8], fields: [u8], ends: [u32], mut out: [f32]) -> u32 {
+    let fonts = try { og.card.Fonts { regular: og.Font.parse(regular.to_vec())?, semibold: og.Font.parse(semibold.to_vec())? } } catch { og.Error.Malformed => return 0 }
+    let card = og.card.Card.from_fields(fields, ends)
+    let layout = card.layout(fonts)
+    let n: u64 = 0
+    n = add_outlines(fonts.regular, layout.place, mut out, n)
+    n = add_outlines(fonts.semibold, layout.title, mut out, n)
+    n = add_outlines(fonts.regular, layout.description, mut out, n)
+    n = add_outlines(fonts.semibold, layout.name, mut out, n)
+    n = add_outlines(fonts.regular, layout.byline, mut out, n)
+    n.to_u32()
+}
+
+priv fn add_outlines(font: og.Font, placed: [og.Placed], mut out: [f32], from: u64) -> u64 {
+    let n = from + 1
+    for p in placed {
+        let scale = p.size / font.units.to_f32()
+        for s in font.outline(p.glyph) {
+            out[n] = if s.kind is .Move { 0.0 } else if s.kind is .Line { 1.0 } else { 2.0 }
+            if s.kind is .Curve {
+                out[n + 1] = p.x + s.cx * scale
+                out[n + 2] = p.y - s.cy * scale
+                n += 2
+            }
+            out[n + 1] = p.x + s.x * scale
+            out[n + 2] = p.y - s.y * scale
+            n += 3
+        }
+    }
+    out[from] = (n - from - 1).to_f32()
+    n
+}

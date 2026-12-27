@@ -1,0 +1,201 @@
+namespace og
+
+/// The class for a space in `line_class`, and those that `next_break` treats apart.
+priv const SPACE: u32 = 33
+priv const WORD_JOINER: u32 = 22
+priv const COMBINING: u32 = 21
+priv const HEBREW: u32 = 13
+priv const HYPHEN: u32 = 16
+priv const BREAK_AFTER: u32 = 17
+priv const FLAG: u32 = 28
+priv const JOINER: u32 = 31
+
+@overflow(wrap)
+priv fn properties(code: u32) -> u32 {
+    let low: u64 = 0
+    let high = CLASSES.len()
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if CLASSES[mid] >> 11 <= code { low = mid } else { high = mid }
+    }
+    CLASSES[low]
+}
+
+priv fn line_class(code: u32) -> u32 { properties(code) & 63 }
+priv fn word_class(code: u32) -> u32 { (properties(code) >> 7) & 15 }
+priv fn is_pictograph(code: u32) -> bool { properties(code) & 64 != 0 }
+/// Whether a character changes the one before it, such as an accent. Controls have the same class for lines.
+priv fn is_mark(code: u32) -> bool { code >= 0x300 && !(code >= 0x200b && code <= 0x206f) && code < 0xe0000 && line_class(code) == COMBINING }
+priv fn combining_class(code: u32) -> u8 { if code >= 0x300 && code < 0x370 { MARKS[code - 0x300] } else { 0 } }
+
+/// Characters that fonts may draw but text never shows.
+priv fn is_hidden(code: u32) -> bool {
+    code >= 0xad && (code == 0xad || code == 0x34f || code == 0x61c || (code >= 0x200b && code <= 0x200f) || (code >= 0x202a && code <= 0x202e)
+        || (code >= 0x2060 && code <= 0x206f) || (code >= 0xfe00 && code <= 0xfe0f) || code == 0xfeff || (code >= 0xe0000 && code <= 0xe0fff))
+}
+
+/// A letter and its accent, or another letter and 0 if `code` only stands for that one, or twice 0.
+priv fn parts_of(code: u32) -> (u32, u32) {
+    let low: u64 = 0
+    let high = COMPOSED.len() / 3
+    while low < high {
+        let mid = (low + high) / 2
+        let whole = COMPOSED[mid * 3].to_u32()
+        if code < whole { high = mid } else if code > whole { low = mid + 1 }
+        else { return (COMPOSED[mid * 3 + 1].to_u32(), COMPOSED[mid * 3 + 2].to_u32()) }
+    }
+    (0, 0)
+}
+
+priv fn compose_pair(first: u32, accent: u32) -> u32 {
+    for i in 0..COMPOSED.len() / 3 {
+        if COMPOSED[i * 3 + 1] == first && COMPOSED[i * 3 + 2] == accent { return COMPOSED[i * 3].to_u32() }
+    }
+    0
+}
+
+/// Where a line can end after `from`, or `to`. What it finds is only right if a line can start at `from`.
+pub fn next_break(codes: [u32], from: u64, to: u64) -> u64 {
+    let next = line_class(codes[from])
+    let before = if next == SPACE { WORD_JOINER } else { next }
+    let joined = next == JOINER
+    let after_hebrew = false
+    let flags: u32 = 0
+    for i in from + 1..to {
+        let last = next
+        next = line_class(codes[i])
+        let can = false
+        if next != SPACE {
+            let rule = PAIRS[(before * 33 + next).to_u64()] - '0'
+            // Nothing below applies after a mark, and what comes next still counts as following the letter it is on.
+            if (rule == 2 || rule == 3) && last != SPACE { joined = next == JOINER; continue }
+            can = (rule == 0 || ((rule == 1 || rule == 2) && last == SPACE)) && !joined
+            if after_hebrew && (before == HYPHEN || before == BREAK_AFTER) { can = false; after_hebrew = false } else { after_hebrew = before == HEBREW }
+            if before == FLAG {
+                flags += 1
+                if flags == 2 && next == FLAG { can = true; flags = 0 }
+            } else { flags = 0 }
+            before = next
+        }
+        joined = next == JOINER
+        if can { return i }
+    }
+    to
+}
+
+/// Where the word or the gap that starts at `from` ends, up to `to`, as in Unicode's report 29.
+pub fn next_word(codes: [u32], from: u64, to: u64) -> u64 {
+    // The class before `i`, and before that, without what is attached to them.
+    let last = word_class(codes[from])
+    let earlier: u32 = 0
+    let flags: u32 = if last == W_FLAG { 1 } else { 0 }
+    let i = from + 1
+    while i < to {
+        let next = word_class(codes[i])
+        if is_attached(next) { i += 1; continue }
+        if word_class(codes[i - 1]) == W_JOINER && is_pictograph(codes[i]) { i += 1; earlier = last; last = next; continue }
+        let after: u32 = 0
+        for k in i + 1..to { if !is_attached(word_class(codes[k])) { after = word_class(codes[k]); break } }
+        let join = if next == W_SPACE { word_class(codes[i - 1]) == W_SPACE }
+            else if next == W_LETTER { last == W_LETTER || last == W_NUMBER || last == W_CONNECTOR || (earlier == W_LETTER && in_letters(last)) }
+            else if next == W_NUMBER { last == W_LETTER || last == W_NUMBER || last == W_CONNECTOR || (earlier == W_NUMBER && in_numbers(last)) }
+            else if next == W_KATAKANA { last == W_KATAKANA || last == W_CONNECTOR }
+            else if next == W_CONNECTOR { last == W_LETTER || last == W_NUMBER || last == W_KATAKANA || last == W_CONNECTOR }
+            else if next == W_FLAG { last == W_FLAG && flags % 2 == 1 }
+            else { (last == W_LETTER && in_letters(next) && after == W_LETTER) || (last == W_NUMBER && in_numbers(next) && after == W_NUMBER) }
+        if !join { return i }
+        if next == W_FLAG { flags += 1 }
+        earlier = last
+        last = next
+        i += 1
+    }
+    to
+}
+
+/// Classes for words. A letter includes Hebrew ones, as no font here has them.
+priv const W_EXTEND: u32 = 1
+priv const W_JOINER: u32 = 2
+priv const W_KATAKANA: u32 = 3
+priv const W_LETTER: u32 = 4
+priv const W_QUOTE: u32 = 5
+priv const W_BOTH: u32 = 7
+priv const W_IN_LETTERS: u32 = 8
+priv const W_IN_NUMBERS: u32 = 9
+priv const W_NUMBER: u32 = 10
+priv const W_CONNECTOR: u32 = 11
+priv const W_FLAG: u32 = 12
+priv const W_SPACE: u32 = 13
+
+priv fn is_attached(class: u32) -> bool { class == W_EXTEND || class == W_JOINER }
+/// Whether a character joins the letters on both sides of it, as an apostrophe does.
+priv fn in_letters(class: u32) -> bool { class == W_QUOTE || class == W_BOTH || class == W_IN_LETTERS }
+priv fn in_numbers(class: u32) -> bool { class == W_QUOTE || class == W_BOTH || class == W_IN_NUMBERS }
+
+/// Uppercase letters that take more than one character, for alphabets that the brand's fonts have.
+priv const LONG_CAPITALS: [(u32, [u32; 3]); 18] = [
+    (0xdf, [0x53, 0x53, 0]), (0x149, [0x2bc, 0x4e, 0]), (0x1f0, [0x4a, 0x30c, 0]), (0x390, [0x399, 0x308, 0x301]), (0x3b0, [0x3a5, 0x308, 0x301]),
+    (0x587, [0x535, 0x552, 0]), (0x1e96, [0x48, 0x331, 0]), (0x1e97, [0x54, 0x308, 0]), (0x1e98, [0x57, 0x30a, 0]), (0x1e99, [0x59, 0x30a, 0]),
+    (0x1e9a, [0x41, 0x2be, 0]), (0xfb00, [0x46, 0x46, 0]), (0xfb01, [0x46, 0x49, 0]), (0xfb02, [0x46, 0x4c, 0]), (0xfb03, [0x46, 0x46, 0x49]),
+    (0xfb04, [0x46, 0x46, 0x4c]), (0xfb05, [0x53, 0x54, 0]), (0xfb06, [0x53, 0x54, 0]),
+]
+
+/// `text` in capital letters.
+pub fn uppercase(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let long: Option<u64> = if c < 0xdf { .None } else { LONG_CAPITALS.find_index({ l => l.0 == c }) }
+        if long is .Some(at) {
+            for part in LONG_CAPITALS[at].1 { if part > 0 { out.push_scalar(part) } }
+        } else { out.push_char(std.text.upper_char(c)) }
+    }
+    out
+}
+
+/// `text` without emoji, for fonts that have none: pictographs, flags, skin tones and what turns characters into emoji, and the
+/// joiner after any of them. A few pictographs that IBM Plex Sans draws as text stay.
+pub fn without_emoji(text: str) -> str {
+    let out = ""
+    let cut = false
+    for c in text.chars() {
+        if cut && c == 0x200d { cut = false; continue }
+        let plain = c == 0xa9 || c == 0xae || c == 0x203c || c == 0x2049 || c == 0x2122 || (c >= 0x2194 && c <= 0x2199) || c == 0x21a9 || c == 0x21aa || c == 0x274c
+        cut = c >= 0xa9 && ((is_pictograph(c) && !plain) || (c >= 0x1f1e6 && c <= 0x1f1ff) || (c >= 0x1f3fb && c <= 0x1f3ff)
+            || c == 0xfe0e || c == 0xfe0f || c == 0x20e3 || (c >= 0xe0020 && c <= 0xe007f))
+        if !cut { out.push_char(c) }
+    }
+    out
+}
+
+/// `text` with every run of spaces and line ends as one space, and none around it. `all` includes spaces that no line can end
+/// at, and those of other widths.
+pub fn collapse_spaces(text: str, all: bool) -> str {
+    let out = ""
+    let gap = false
+    for c in text.chars() {
+        if c == ' ' || (c >= 9 && c <= 13) || c == 0x85 || c == 0x2028 || c == 0x2029 || (all && is_space(c)) { gap = true; continue }
+        if gap && out.len() > 0 { out.push(" ") }
+        gap = false
+        out.push_char(c)
+    }
+    out
+}
+
+/// Text as characters.
+pub struct Line {
+    pub codes: Vec<u32> = []
+    /// Whether readers see a new character here, instead of an accent on the last one, for example.
+    pub heads: Vec<bool> = []
+}
+
+pub fn Line.from_text(text: str) -> Line {
+    let line = Line {}
+    let next: u64 = 0
+    let at: u64 = 0
+    for c in text.chars() {
+        line.codes.push(c + 0)
+        line.heads.push(at == next)
+        if at == next { next = text.next_grapheme(at) }
+        at += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    line
+}

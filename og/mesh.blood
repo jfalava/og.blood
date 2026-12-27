@@ -1,0 +1,160 @@
+/// The panel's mesh: circles, blurred so much that a cell of 16 px is fine enough.
+namespace og
+
+/// A circle on the panel, in px from its corner. Colors are sRGB, up to 255.
+@derive(Copy)
+pub struct Blob {
+    pub x: f32
+    pub y: f32
+    pub radius: f32
+    pub opacity: f32
+    pub color: [f32; 3]
+}
+
+/// Cells across and down. 13 of them on each side are beyond the panel, for what the blur brings in.
+priv const CELLS_WIDE: u64 = 54
+priv const CELLS_TALL: u64 = 67
+priv const MARGIN: u64 = 13
+priv const CELL: f32 = 16.0
+priv const REACH: u64 = 10
+
+/// resvg blurs with three boxes 113, 113 and 115 px wide for a deviation of 57 px. This is the same at every 16th px, but for the
+/// little that the soft edges of circles in cells already blur.
+priv const BLUR: [f32; 21] = [
+    0.00054309, 0.00370080, 0.00967549, 0.01846715, 0.03007580, 0.04450143, 0.06174403, 0.08057002, 0.09465492, 0.10310585, 0.10592283,
+    0.10310585, 0.09465492, 0.08057002, 0.06174403, 0.04450143, 0.03007580, 0.01846715, 0.00967549, 0.00370080, 0.00054309,
+]
+
+/// Corners of the panel's blocks across and down.
+priv const CORNERS: u64 = 56
+
+/// Between sRGB and linear light.
+pub struct Light {
+    /// For sRGB from 0 to 255.
+    linear: Vec<f32>
+    /// For light from 0 to 1, in 4096 steps.
+    display: Vec<f32>
+}
+
+pub fn Light.new() -> Light {
+    let linear = Vec.with_capacity<f32>(257)
+    for i in 0..257 {
+        let c = i.to_f64() / 255.0
+        linear.push((if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }).to_f32())
+    }
+    let display = Vec.with_capacity<f32>(4098)
+    for i in 0..4098 {
+        let l = i.to_f64() / 4096.0
+        display.push((255.0 * (if l <= 0.0031308 { l * 12.92 } else { 1.055 * std.f64.pow(l, 1.0 / 2.4) - 0.055 })).to_f32())
+    }
+    Light { linear: move linear, display: move display }
+}
+
+@inline
+@overflow(wrap)
+priv fn read_between(table: [f32], at: f32) -> f32 {
+    let i = at.to_u32().to_u64()
+    let a = table[i]
+    a + (table[i + 1] - a) * (at - i.to_f32())
+}
+
+@inline
+pub fn to_ycc(c: [f32; 3]) -> [f32; 3] {
+    [0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2], -0.168736 * c[0] - 0.331264 * c[1] + 0.5 * c[2], 0.5 * c[0] - 0.418688 * c[1] - 0.081312 * c[2]]
+}
+
+/// The mesh at the corners of the panel's blocks, from the top left one: luma, both chromas and a spare. The luma goes up to 255.
+@overflow(wrap)
+pub fn blur_blobs(light: view Light, blobs: [Blob], background: [f32; 3]) -> Vec<f32> {
+    // Colors are multiplied by the opacity in the fourth place.
+    let cells = Vec.filled<f32>(CELLS_WIDE * CELLS_TALL * 4, 0.0)
+    for blob in blobs {
+        let source = std.simd.f32x4.from_array([blob.color[0], blob.color[1], blob.color[2], 1.0])
+        for y in 0..CELLS_TALL {
+            let dy = (y.to_f32() - 12.5) * CELL - blob.y
+            for x in 0..CELLS_WIDE {
+                let dx = (x.to_f32() - 12.5) * CELL - blob.x
+                let share = std.f32.min((blob.radius - std.f32.sqrt(dx * dx + dy * dy)) / CELL + 0.5, 1.0)
+                if share <= 0.0 { continue }
+                let at = (y * CELLS_WIDE + x) * 4
+                let under = std.simd.f32x4.load_slice(cells, at)
+                let over = source * std.simd.f32x4.splat(blob.opacity) + under * std.simd.f32x4.splat(1.0f32 - blob.opacity)
+                std.simd.f32x4.store_slice(if share == 1.0 { over } else { mix(light, under, over, share) }, mut cells, at)
+            }
+        }
+    }
+    // SVG blurs in linear light.
+    for i in 0..CELLS_WIDE * CELLS_TALL { std.simd.f32x4.store_slice(to_linear(light, std.simd.f32x4.load_slice(cells, i * 4)), mut cells, i * 4) }
+    // Two more cells on each side, for the corners between them.
+    let wide = Vec.filled<f32>(CELLS_WIDE * CELLS_TALL * 4, 0.0)
+    for y in MARGIN - REACH - 2..CELLS_TALL - MARGIN + REACH + 2 {
+        for x in MARGIN - 2..CELLS_WIDE - MARGIN + 2 { blur_at(cells, (y * CELLS_WIDE + x - REACH) * 4, 4, mut wide, (y * CELLS_WIDE + x) * 4) }
+    }
+    for y in MARGIN - 2..CELLS_TALL - MARGIN + 2 {
+        for x in MARGIN - 2..CELLS_WIDE - MARGIN + 2 { blur_at(wide, ((y - REACH) * CELLS_WIDE + x) * 4, CELLS_WIDE * 4, mut cells, (y * CELLS_WIDE + x) * 4) }
+    }
+    // A corner is on the edge between cells, or in the middle of one.
+    let columns = Vec.filled<f32>(CORNERS * CELLS_TALL * 4, 0.0)
+    for y in MARGIN - 2..CELLS_TALL - MARGIN + 2 {
+        for x in 0..CORNERS { std.simd.f32x4.store_slice(corner_at(cells, (y * CELLS_WIDE + MARGIN + (x + 1) / 2 - 1) * 4, 4, x % 2 == 0), mut columns, (y * CORNERS + x) * 4) }
+    }
+    let out = Vec.with_capacity<f32>(CORNERS * (TALL + 1) * 4)
+    for y in 0..TALL + 1 {
+        for x in 0..CORNERS {
+            let c = to_display(light, corner_at(columns, ((MARGIN + (y + 1) / 2 - 1) * CORNERS + x) * 4, CORNERS * 4, y % 2 == 0)).to_array()
+            let rest = 1.0f32 - c[3]
+            let rgb = [0.0f32; 3]
+            for q in 0..3 { rgb[q] = background[q] * rest + c[q] }
+            let ycc = to_ycc(rgb)
+            out.push(ycc[0])
+            out.push(ycc[1])
+            out.push(ycc[2])
+            out.push(0.0)
+        }
+    }
+    out
+}
+
+/// A color that is multiplied by its opacity, from sRGB to linear light.
+@inline
+priv fn to_linear(light: view Light, color: simd<f32, 4>) -> simd<f32, 4> {
+    let c = color.to_array()
+    if c[3] <= 0.0 { return color }
+    for q in 0..3 { c[q] = read_between(light.linear, std.f32.min(c[q] / c[3], 255.0)) * c[3] }
+    std.simd.f32x4.from_array(c)
+}
+
+/// And back.
+@inline
+priv fn to_display(light: view Light, color: simd<f32, 4>) -> simd<f32, 4> {
+    let c = color.to_array()
+    if c[3] <= 0.0 { return std.simd.f32x4.splat(0.0) }
+    for q in 0..3 { c[q] = read_between(light.display, std.f32.max(std.f32.min(c[q] / c[3], 1.0), 0.0) * 4096.0) * c[3] }
+    std.simd.f32x4.from_array(c)
+}
+
+/// A cell on the edge of a circle, which covers `share` of it. What the blur will see is the average light.
+priv fn mix(light: view Light, under: simd<f32, 4>, over: simd<f32, 4>, share: f32) -> simd<f32, 4> {
+    to_display(light, to_linear(light, over) * std.simd.f32x4.splat(share) + to_linear(light, under) * std.simd.f32x4.splat(1.0f32 - share))
+}
+
+/// One cell of a blur along `step`, from the 21 cells that start at `from`.
+@inline(always)
+@overflow(wrap)
+priv fn blur_at(source: [f32], from: u64, step: u64, mut out: [f32], at: u64) {
+    let sum = std.simd.f32x4.load_slice(source, from + REACH * step) * std.simd.f32x4.splat(BLUR[REACH])
+    for i in 0..REACH {
+        sum = sum + (std.simd.f32x4.load_slice(source, from + i * step) + std.simd.f32x4.load_slice(source, from + (2 * REACH - i) * step)) * std.simd.f32x4.splat(BLUR[i])
+    }
+    std.simd.f32x4.store_slice(sum, mut out, at)
+}
+
+/// The value at a cell, or halfway to the next one along `step`. An average of two there would blur every other corner more.
+@inline(always)
+@overflow(wrap)
+priv fn corner_at(source: [f32], at: u64, step: u64, between: bool) -> simd<f32, 4> {
+    let here = std.simd.f32x4.load_slice(source, at)
+    if !between { return here }
+    (here + std.simd.f32x4.load_slice(source, at + step)) * std.simd.f32x4.splat(0.5625)
+        - (std.simd.f32x4.load_slice(source, at - step) + std.simd.f32x4.load_slice(source, at + 2 * step)) * std.simd.f32x4.splat(0.0625)
+}

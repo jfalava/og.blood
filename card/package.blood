@@ -1,0 +1,8 @@
+/// The share card of jfa.dev and its sites, as `@jfalava/ui-og` draws it.
+Package {
+    name: "og.card"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    deps: [Dep { name: "og" }]
+}

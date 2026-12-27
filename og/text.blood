@@ -1,0 +1,244 @@
+/// Breaks text into lines and places its glyphs the way Satori does, so that cards keep the layout they have today.
+namespace og
+
+/// A text in one font, shaped once for any size.
+pub struct Text {
+    priv line: Line
+    priv glyphs: Vec<Glyph>
+    priv words: Vec<Word>
+    priv spaced: bool
+}
+
+/// What a line can end after. Each is shaped alone, so there is no kerning between two of them.
+@derive(Copy)
+priv struct Word {
+    from: u64
+    to: u64
+    first: u64
+    last: u64
+    all: Extent
+    /// Without the spaces at the end.
+    bare: Extent
+}
+
+/// How far some glyphs reach: their advances in font units, and how many times there is letter spacing.
+@derive(Copy)
+priv struct Extent {
+    advance: i32 = 0
+    gaps: u32 = 0
+}
+
+/// How a text is set. `spacing` is in ems, and `leading` is the height of a line in ems, or 0 for the font's own.
+@derive(Copy)
+pub struct Style {
+    pub size: f64
+    pub spacing: f64 = 0.0
+    pub leading: f64 = 0.0
+}
+
+/// A glyph on the card. `x` and `y` are its origin on the baseline.
+@derive(Copy)
+pub struct Placed {
+    pub glyph: u32
+    pub size: f32
+    pub x: f32
+    pub y: f32
+}
+
+/// The words of one line, and its width without the space at its end.
+@derive(Copy)
+priv struct Row {
+    first: u64
+    last: u64
+    width: f64
+}
+
+priv const ELLIPSIS: u32 = 0x2026
+
+priv fn round(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+/// Layout happens in steps of 1/64 px, as in browsers.
+pub fn round_layout(x: f64) -> f64 { round(x * 64.0) / 64.0 }
+priv fn ceil_layout(x: f64) -> f64 { std.f64.ceil(x * 64.0) / 64.0 }
+
+priv const FIXED_SPACE: u32 = 0xa0
+priv fn is_space(code: u32) -> bool { code == ' ' || code == FIXED_SPACE || code == 0x1680 || (code >= 0x2000 && code <= 0x200a) || code == 0x202f || code == 0x205f || code == 0x3000 || code == 0xfeff }
+
+priv fn extent(glyphs: [Glyph]) -> Extent {
+    let out = Extent {}
+    for i in 0..glyphs.len() {
+        out.advance += glyphs[i].advance
+        if i + 1 == glyphs.len() || glyphs[i + 1].from != glyphs[i].from { out.gaps += 1 }
+    }
+    out
+}
+
+priv fn width_of(e: Extent, font: Font, style: Style) -> f64 {
+    e.advance.to_f64() / font.units * style.size + style.spacing * style.size * e.gaps.to_f64()
+}
+
+/// Shapes `text`. `spaced` is whether it will have letter spacing, which turns off ligatures.
+pub fn Text.new(font: Font, text: str, spaced: bool) -> Text {
+    let out = Text { line: Line.from_text(text), glyphs: [], words: [], spaced }
+    let end = out.line.codes.len()
+    let from: u64 = 0
+    while from < end {
+        let to = next_break(out.line.codes, from, end)
+        let glyphs = font.shape(out.line.codes, from, to, spaced)
+        let shown = to
+        while shown > from && is_space(out.line.codes[shown - 1]) { shown -= 1 }
+        let all = extent(glyphs)
+        let bare = if shown == to { all } else { extent(font.shape(out.line.codes, from, shown, spaced)) }
+        let first = out.glyphs.len()
+        out.words.push(Word { from, to, first, last: first + glyphs.len(), all, bare })
+        out.glyphs.append_copy(glyphs)
+        from = to
+    }
+    out
+}
+
+/// Fills lines of `width`, up to one more than `limit`, which then only tells that there is more text.
+priv fn Text.rows(text: Text, font: Font, style: Style, width: f64, limit: u64) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let first: u64 = 0
+    let current = 0.0
+    let spaces = 0.0
+    for i in 0..text.words.len() {
+        let w = width_of(text.words[i].all, font, style)
+        let ending = w - width_of(text.words[i].bare, font, style)
+        if i > 0 && current + w > width + ending {
+            rows.push(Row { first, last: i, width: current - spaces })
+            if rows.len() == limit { rows.push(Row { first: i, last: i, width: 0.0 }); return rows }
+            first = i
+            current = 0.0
+        }
+        current += w
+        spaces = ending
+    }
+    if text.words.len() > 0 { rows.push(Row { first, last: text.words.len(), width: current }) }
+    rows
+}
+
+pub fn Text.count_lines(text: Text, font: Font, style: Style, width: f64) -> u64 { text.rows(font, style, width, std.u64.MAX).len() }
+
+/// The width of the text on one line.
+pub fn Text.width(text: Text, font: Font, style: Style) -> f64 {
+    let sum = 0.0
+    for word in text.words { sum += width_of(word.all, font, style) }
+    ceil_layout(sum)
+}
+
+/// The width of the widest part between two spaces.
+pub fn Text.widest_word(text: Text, font: Font, style: Style) -> f64 {
+    let codes: [u32] = text.line.codes
+    let widest = 0.0
+    let from: u64 = 0
+    for i in 0..codes.len() + 1 {
+        if i < codes.len() && codes[i] != ' ' { continue }
+        if i > from { widest = std.f64.max(widest, width_of(extent(font.shape(codes, from, i, text.spaced)), font, style)) }
+        from = i + 1
+    }
+    ceil_layout(widest)
+}
+
+pub fn line_height(font: Font, style: Style) -> f64 {
+    round_layout(if style.leading == 0.0 { round(font.ascent / font.units * style.size) + round(font.descent / font.units * style.size) } else { style.size * style.leading })
+}
+
+/// From the top of a line to its baseline.
+priv fn baseline(font: Font, style: Style) -> f64 {
+    let up = round(font.ascent / font.units * style.size)
+    let down = round(font.descent / font.units * style.size)
+    let height = if style.leading == 0.0 { up + down } else { style.size * style.leading }
+    up + std.f64.floor((height - up - down) / 2.0)
+}
+
+/// Adds the glyphs of the text in a box of `width`, which starts at `left` and `top`, to `out`. After `limit` lines the rest of
+/// the text becomes an ellipsis.
+pub fn Text.place(text: Text, font: Font, style: Style, left: f64, top: f64, width: f64, limit: u64, mut out: Vec<Placed>) {
+    let codes: [u32] = text.line.codes
+    let rows = text.rows(font, style, width, limit)
+    for r in 0..rows.len() {
+        if r == limit { return }
+        let row = rows[r]
+        let y = round(top + r.to_f64() * line_height(font, style) + baseline(font, style))
+        let more = r + 1 < rows.len()
+        let cut = r + 1 == limit && (more || row.width > width)
+        let dots = if cut { width_of(extent(font.shape([ELLIPSIS], 0, 1, text.spaced)), font, style) } else { 0.0 }
+        let current = 0.0
+        // What has to be drawn as one, so that it has kerning: everything up to the next space.
+        let run: Option<(u64, f64)> = .None
+        for i in row.first..row.last {
+            let word = text.words[i]
+            let w = width_of(word.all, font, style)
+            current += w
+            let x = current - w
+            // Each part of a word is measured alone, which only shows where a part can't be drawn with the one before it.
+            let apart = cut || has_gap(codes[word.from..word.to])
+            let at = word.from
+            while at < word.to {
+                let end = if apart { next_part(codes, at, word.to) } else { word.to }
+                let part = if apart { width_of(extent(font.shape(codes, at, end, text.spaced)), font, style) } else { w }
+                // Satori puts words at whole pixels as soon as there are two lines.
+                let offset = if rows.len() > 1 { round(x) } else { x }
+                let (start, from) = run ?? (at, offset)
+                let last = end == word.to && i + 1 == row.last
+                if cut && (offset + part + dots > width || (last && more)) {
+                    let kept = text.fitting(font, style, at, end, width - dots - offset, x > 0.0)
+                    let shown = codes[start..kept].to_vec()
+                    shown.push(ELLIPSIS)
+                    add_run(font.shape(shown, 0, shown.len(), text.spaced), font, style, left + from, y, mut out)
+                    return
+                }
+                if (codes[end - 1] == ' ' && (end == at + 1 || !apart)) || last {
+                    if start == word.from && end == word.to { add_run(text.glyphs[word.first..word.last], font, style, left + from, y, mut out) }
+                    else { add_run(font.shape(codes, start, end, text.spaced), font, style, left + from, y, mut out) }
+                    run = .None
+                } else { run = .Some((start, from)) }
+                x += part
+                at = end
+            }
+        }
+    }
+}
+
+/// Whether a word has a space inside, where no line can end.
+priv fn has_gap(codes: [u32]) -> bool {
+    for i in 0..codes.len() { if codes[i] == FIXED_SPACE || (codes[i] == ' ' && i + 1 < codes.len()) { return true } }
+    false
+}
+
+/// Where the part that starts at `from` ends. A non-breaking space makes one part of the words around it.
+priv fn next_part(codes: [u32], from: u64, to: u64) -> u64 {
+    let end = if codes[from] == FIXED_SPACE { from } else { next_word(codes, from, to) }
+    while end < to && codes[end] == FIXED_SPACE {
+        end += 1
+        if end < to { end = next_word(codes, end, to) }
+    }
+    end
+}
+
+/// How many characters of a part fit in `room`, without spaces at the end. If `any` is false, the first one always does.
+priv fn Text.fitting(text: Text, font: Font, style: Style, from: u64, to: u64, room: f64, any: bool) -> u64 {
+    let end = to
+    while end > from && is_space(text.line.codes[end - 1]) { end -= 1 }
+    let kept = from
+    while kept < end {
+        let next = kept + 1
+        while next < end && !text.line.heads[next] { next += 1 }
+        let w = width_of(extent(font.shape(text.line.codes, from, next, text.spaced)), font, style)
+        if (kept > from || any) && w > room { return kept }
+        kept = next
+    }
+    kept
+}
+
+priv fn add_run(glyphs: [Glyph], font: Font, style: Style, left: f64, y: f64, mut out: Vec<Placed>) {
+    let scale = style.size / font.units
+    let x = left
+    for i in 0..glyphs.len() {
+        let g = glyphs[i]
+        if !g.hidden { out.push(Placed { glyph: g.id, size: style.size.to_f32(), x: (x + g.dx.to_f64() * scale).to_f32(), y: (y - g.dy.to_f64() * scale).to_f32() }) }
+        x += g.advance.to_f64() * scale
+        if i + 1 == glyphs.len() || glyphs[i + 1].from != g.from { x += style.spacing * style.size }
+    }
+}

@@ -1,0 +1,18 @@
+namespace og.wasm
+
+/// Loads the fonts and the art. Returns a handle for `og_draw`, or 0 if one of the files isn't what it should be.
+@export("og_open")
+pub fn c_open(regular: [u8], semibold: [u8], art: [u8]) -> u64 {
+    let renderer = try { og.card.Renderer.new(regular, semibold, art)? } catch { og.Error.Malformed => return 0 }
+    std.hot.box_new<og.card.Renderer>(move renderer)
+}
+
+/// Draws a card from its texts one after another, each ending where `ends` says. Returns the length of the JPEG file, which is
+/// only in `out` if it fits.
+@export("og_draw")
+pub fn c_draw(renderer: u64, fields: [u8], ends: [u32], mut out: [u8]) -> u32 {
+    let card = og.card.Card.from_fields(fields, ends)
+    let file = std.hot.with_box<og.card.Renderer, Vec<u8>>(renderer, { r => r.draw(card) })
+    if file.len() <= out.len() { let _ = std.slice.copy_from<u8>(mut out[0..file.len()], file) }
+    file.len().to_u32()
+}

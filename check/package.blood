@@ -1,0 +1,10 @@
+/// Exports that let `check/*.mjs` compare the parts of a card with the libraries that draw today's.
+Package {
+    name: "og.check"
+    version: "0.1.0"
+    src: "."
+    entry: "og.check.c_font"
+    caps: []
+    deps: [Dep { name: "og" }, Dep { name: "og.card" }]
+    ffi: Ffi { symbols: ["check_*"] }
+}

@@ -1,0 +1,214 @@
+namespace og
+
+@derive(Copy)
+pub enum Error {
+    /// The bytes aren't a TrueType font this package can read, or not the art it expects.
+    Malformed
+}
+
+/// A TrueType font with the parts of OpenType that Latin, Greek and Cyrillic text needs. Offsets are from the start of the file.
+pub struct Font {
+    priv bytes: Vec<u8>
+    /// Glyphs of the characters up to U+FFFF.
+    priv glyphs: Vec<u16>
+    priv glyf: u64
+    priv loca: u64
+    priv long_loca: bool
+    priv hmtx: u64
+    /// How many glyphs have an advance of their own.
+    priv advances: u64
+    /// The table that tells marks from other glyphs, or 0.
+    priv classes: u64
+    priv substitutions: Rules
+    priv positions: Rules
+    /// Units per em, and how far lines reach above and below the baseline in them.
+    pub units: f64
+    pub ascent: f64
+    pub descent: f64
+}
+
+/// One part of an outline in font units, from where the last one ended.
+@derive(Copy)
+pub struct Segment {
+    pub kind: Segment.Kind
+    /// The control point of a curve.
+    pub cx: f32 = 0.0
+    pub cy: f32 = 0.0
+    pub x: f32
+    pub y: f32
+}
+
+@derive(Copy, Eq)
+pub enum Segment.Kind { Move, Line, Curve }
+
+@inline
+priv fn u16_at(bytes: [u8], at: u64) -> u64 { std.bytes.load_u16_be(bytes, at).to_u64() }
+
+@inline
+priv fn i16_at(bytes: [u8], at: u64) -> i32 { std.bytes.load_u16_be(bytes, at).to_i16().to_i32() }
+
+@inline
+priv fn u32_at(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_be(bytes, at).to_u64() }
+
+priv fn find_table(bytes: [u8], tag: [u8; 4]) -> u64 fails { Error } {
+    for i in 0..u16_at(bytes, 4) {
+        let at = 12 + i * 16
+        if bytes[at..at + 4].eq(tag) {
+            let start = u32_at(bytes, at + 8)
+            if start + u32_at(bytes, at + 12) > bytes.len() { fail Error.Malformed }
+            return start
+        }
+    }
+    fail Error.Malformed
+}
+
+/// Reads a font file. A file that lies about its own offsets traps, here or when its text is shaped.
+pub fn Font.parse(move bytes: Vec<u8>) -> Font fails { Error } {
+    if bytes.len() < 12 || u32_at(bytes, 0) != 0x0001_0000 || bytes.len() < 12 + u16_at(bytes, 4) * 16 { fail Error.Malformed }
+    let head = find_table(bytes, b"head")?
+    let hhea = find_table(bytes, b"hhea")?
+    let glyphs = character_map(bytes, find_table(bytes, b"cmap")?)?
+    let gdef = find_table(bytes, b"GDEF") ?? 0
+    let font = Font {
+        glyphs
+        glyf: find_table(bytes, b"glyf")?
+        loca: find_table(bytes, b"loca")?
+        long_loca: u16_at(bytes, head + 50) == 1
+        hmtx: find_table(bytes, b"hmtx")?
+        advances: u16_at(bytes, hhea + 34)
+        classes: if gdef > 0 && u16_at(bytes, gdef + 4) > 0 { gdef + u16_at(bytes, gdef + 4) } else { 0 }
+        substitutions: rules(bytes, find_table(bytes, b"GSUB") ?? 0)
+        positions: rules(bytes, find_table(bytes, b"GPOS") ?? 0)
+        units: u16_at(bytes, head + 18).to_f64()
+        ascent: i16_at(bytes, hhea + 4).to_f64()
+        descent: -i16_at(bytes, hhea + 6).to_f64()
+        bytes: move bytes
+    }
+    if font.units == 0.0 || font.advances == 0 { fail Error.Malformed }
+    font
+}
+
+/// The glyph of every character up to U+FFFF, from a `cmap` table of format 4.
+priv fn character_map(bytes: [u8], cmap: u64) -> Vec<u16> fails { Error } {
+    let at = for i in 0..u16_at(bytes, cmap + 2) {
+        let record = cmap + 4 + i * 8
+        let start = cmap + u32_at(bytes, record + 4)
+        // Unicode's own platform, or Windows with its Unicode encoding.
+        if (u16_at(bytes, record) == 0 || (u16_at(bytes, record) == 3 && u16_at(bytes, record + 2) == 1)) && u16_at(bytes, start) == 4 { break start }
+    } else { fail Error.Malformed }
+    let glyphs = Vec.filled<u16>(65536, 0)
+    let segments = u16_at(bytes, at + 6) / 2
+    let starts = at + 16 + segments * 2
+    for i in 0..segments {
+        let first = u16_at(bytes, starts + i * 2)
+        let delta = u16_at(bytes, starts + (segments + i) * 2)
+        let range_at = starts + (segments * 2 + i) * 2
+        let range = u16_at(bytes, range_at)
+        for code in first..u16_at(bytes, at + 14 + i * 2) + 1 {
+            let raw = if range == 0 { code } else { u16_at(bytes, range_at + range + (code - first) * 2) }
+            if code < 65535 && (range == 0 || raw > 0) { glyphs[code] = (raw + delta).to_u16() }
+        }
+    }
+    glyphs
+}
+
+/// The glyph of a character, or 0 if the font has none.
+@inline
+pub fn Font.glyph(font: Font, code: u32) -> u32 { if code < 65536 { font.glyphs[code].to_u32() } else { 0 } }
+
+@inline
+priv fn advance_of(font: Font, glyph: u32) -> i32 {
+    let last = font.advances - 1
+    u16_at(font.bytes, font.hmtx + 4 * (if glyph.to_u64() < last { glyph.to_u64() } else { last })).to_i32()
+}
+
+/// The outline of a glyph. Every contour starts with a move and ends where it started.
+pub fn Font.outline(font: Font, glyph: u32) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    add_outline(font, glyph, 0.0, 0.0, 0, mut out)
+    out
+}
+
+priv fn add_outline(font: Font, glyph: u32, dx: f32, dy: f32, depth: u32, mut out: Vec<Segment>) {
+    let b: [u8] = font.bytes
+    let g = glyph.to_u64()
+    let (start, end) = if font.long_loca { (u32_at(b, font.loca + g * 4), u32_at(b, font.loca + g * 4 + 4)) }
+        else { (u16_at(b, font.loca + g * 2) * 2, u16_at(b, font.loca + g * 2 + 2) * 2) }
+    if start == end { return }
+    let at = font.glyf + start
+    let contours = i16_at(b, at)
+    if contours < 0 {
+        // Accented letters are made of others. No part of the brand's fonts is scaled or turned.
+        if depth > 4 { return }
+        let p = at + 10
+        loop {
+            let flags = u16_at(b, p)
+            let part = u16_at(b, p + 2).to_u32()
+            let (x, y) = if flags & 1 != 0 { (i16_at(b, p + 4), i16_at(b, p + 6)) } else { (b[p + 4].to_i8().to_i32(), b[p + 5].to_i8().to_i32()) }
+            add_outline(font, part, dx + x.to_f32(), dy + y.to_f32(), depth + 1, mut out)
+            p += if flags & 1 != 0 { 8 } else { 6 }
+            p += if flags & 8 != 0 { 2 } else if flags & 64 != 0 { 4 } else if flags & 128 != 0 { 8 } else { 0 }
+            if flags & 32 == 0 { return }
+        }
+    }
+    let count = u16_at(b, at + 8 + contours.to_u64() * 2) + 1
+    let p = at + 10 + contours.to_u64() * 2
+    p += 2 + u16_at(b, p)
+    let flags: Vec<u8> = Vec.with_capacity<u8>(count)
+    while flags.len() < count {
+        let flag = b[p]
+        p += 1
+        flags.push(flag)
+        if flag & 8 != 0 {
+            for _ in 0..b[p] { flags.push(flag) }
+            p += 1
+        }
+    }
+    let xs = coordinates(b, flags, count, 2, 16, dx, mut p)
+    let ys = coordinates(b, flags, count, 4, 32, dy, mut p)
+    let first: u64 = 0
+    for c in 0..contours.to_u64() {
+        let end = u16_at(b, at + 10 + c * 2) + 1
+        if end > first { add_contour(flags[first..end], xs[first..end], ys[first..end], mut out) }
+        first = end
+    }
+}
+
+/// One coordinate of every point. `short` and `same` are its bits in the flags.
+priv fn coordinates(b: [u8], flags: [u8], count: u64, short: u8, same: u8, from: f32, mut p: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(count)
+    let v: i32 = 0
+    for i in 0..count {
+        if flags[i] & short != 0 {
+            let d = b[p].to_i32()
+            v += if flags[i] & same != 0 { d } else { -d }
+            p += 1
+        } else if flags[i] & same == 0 {
+            v += i16_at(b, p)
+            p += 2
+        }
+        out.push(from + v.to_f32())
+    }
+    out
+}
+
+@inline
+priv fn on_curve(flags: [u8], i: u64) -> bool { flags[i] & 1 != 0 }
+
+/// Between two points off the curve there is one on it, halfway.
+priv fn add_contour(flags: [u8], xs: [f32], ys: [f32], mut out: Vec<Segment>) {
+    let n = flags.len()
+    let last = n - 1
+    let (sx, sy) = if on_curve(flags, last) { (xs[last], ys[last]) } else if on_curve(flags, 0) { (xs[0], ys[0]) } else { ((xs[last] + xs[0]) * 0.5, (ys[last] + ys[0]) * 0.5) }
+    out.push(Segment { kind: .Move, x: sx, y: sy })
+    for i in 0..n {
+        if on_curve(flags, i) {
+            // The curve before this point has already ended here.
+            if on_curve(flags, if i == 0 { last } else { i - 1 }) { out.push(Segment { kind: .Line, x: xs[i], y: ys[i] }) }
+            continue
+        }
+        let next = if i == last { 0 } else { i + 1 }
+        let (x, y) = if on_curve(flags, next) { (xs[next], ys[next]) } else { ((xs[i] + xs[next]) * 0.5, (ys[i] + ys[next]) * 0.5) }
+        out.push(Segment { kind: .Curve, cx: xs[i], cy: ys[i], x, y })
+    }
+}

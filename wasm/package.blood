@@ -1,0 +1,10 @@
+/// The WebAssembly exports. They need no host imports.
+Package {
+    name: "og.wasm"
+    version: "0.1.0"
+    src: "."
+    entry: "og.wasm.c_open"
+    caps: []
+    deps: [Dep { name: "og" }, Dep { name: "og.card" }]
+    ffi: Ffi { symbols: ["og_*"] }
+}

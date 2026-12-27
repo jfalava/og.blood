@@ -1,0 +1,102 @@
+namespace og.card
+
+/// What a card says. Empty texts aren't drawn.
+pub struct Card {
+    /// What the mesh depends on: the page's address without its protocol.
+    pub seed: str
+    pub place: str
+    pub title: str
+    pub description: str
+    pub name: str
+    pub byline: str
+}
+
+/// The card from its texts one after another in UTF-8, in the order above. `ends` has where each ends.
+pub fn Card.from_fields(bytes: [u8], ends: [u32]) -> Card {
+    Card { seed: field(bytes, ends, 0), place: field(bytes, ends, 1), title: field(bytes, ends, 2), description: field(bytes, ends, 3), name: field(bytes, ends, 4), byline: field(bytes, ends, 5) }
+}
+
+priv fn field(bytes: [u8], ends: [u32], i: u64) -> str {
+    std.text.from_utf8_lossy(bytes[(if i == 0 { 0 } else { ends[i - 1].to_u64() })..ends[i].to_u64()])
+}
+
+/// The two weights the card has.
+pub struct Fonts {
+    pub regular: og.Font
+    pub semibold: og.Font
+}
+
+/// Where the glyphs of each text go.
+pub struct Layout {
+    pub place: Vec<og.Placed> = []
+    pub title: Vec<og.Placed> = []
+    pub description: Vec<og.Placed> = []
+    pub name: Vec<og.Placed> = []
+    pub byline: Vec<og.Placed> = []
+}
+
+priv const LEFT: f64 = 72.0
+priv const COLUMN: f64 = 620.0
+priv const TOP: f64 = 64.0
+/// The bottom of the description.
+priv const BOTTOM: f64 = 570.0
+priv const GAP: f64 = 28.0
+
+priv const PLACE: og.Style = og.Style { size: 20.0, spacing: 0.04, leading: 1.2 }
+priv const DESCRIPTION: og.Style = og.Style { size: 28.0, leading: 1.35 }
+priv const NAME: og.Style = og.Style { size: 30.0, spacing: -0.02 }
+priv const TITLE_SIZES: [f64; 9] = [120.0, 108.0, 96.0, 84.0, 72.0, 64.0, 56.0, 48.0, 40.0]
+priv const TITLE_LINES: u64 = 3
+
+/// The name's place in the panel: its left, the bottom of the line, and the room up to the card's edge.
+priv const NAME_LEFT: f64 = 808.0
+priv const NAME_BOTTOM: f64 = 574.0
+priv const NAME_ROOM: f64 = 392.0
+priv const NAME_GAP: f64 = 8.0
+
+priv const ONE_LINE: u64 = 1
+priv const ANY_LINES: u64 = 0xffff_ffff
+
+priv fn title_style(size: f64) -> og.Style { og.Style { size, spacing: -0.05, leading: 0.95 } }
+
+/// Where every glyph of the card goes.
+pub fn Card.layout(card: Card, fonts: Fonts) -> Layout {
+    let out = Layout {}
+    let place = og.Text.new(fonts.regular, og.collapse_spaces(og.uppercase(card.place), false), true)
+    place.place(fonts.regular, PLACE, LEFT, TOP, COLUMN, ONE_LINE, mut out.place)
+
+    let bottom = BOTTOM
+    if card.description.len() > 0 {
+        let text = og.Text.new(fonts.regular, og.collapse_spaces(og.without_emoji(card.description), false), false)
+        let lines = std.num.min(text.count_lines(fonts.regular, DESCRIPTION, COLUMN), 2)
+        let top = BOTTOM - lines.to_f64() * og.line_height(fonts.regular, DESCRIPTION)
+        text.place(fonts.regular, DESCRIPTION, LEFT, top, COLUMN, 2, mut out.description)
+        bottom = top - GAP
+    }
+
+    // A line may end at a hyphen, which would split names such as mangadex-to-anilist.
+    let words = og.collapse_spaces(og.without_emoji(card.title), true).replace("-", "\u{2011}")
+    let title = og.Text.new(fonts.semibold, og.uppercase(words), true)
+    let style = title_style(title_size(title, fonts.semibold))
+    let lines = std.num.min(title.count_lines(fonts.semibold, style, COLUMN), TITLE_LINES)
+    let height = lines.to_f64() * og.line_height(fonts.semibold, style)
+    let above = TOP + og.line_height(fonts.regular, PLACE) + GAP
+    title.place(fonts.semibold, style, LEFT, og.round_layout(above + (bottom - above - height) / 2.0), COLUMN, TITLE_LINES, mut out.title)
+
+    let name = og.Text.new(fonts.semibold, og.collapse_spaces(card.name, false), true)
+    let byline = og.Text.new(fonts.regular, og.collapse_spaces(card.byline, false), true)
+    let name_width = name.width(fonts.semibold, NAME)
+    name.place(fonts.semibold, NAME, NAME_LEFT, NAME_BOTTOM - og.line_height(fonts.semibold, NAME), name_width, ANY_LINES, mut out.name)
+    byline.place(fonts.regular, NAME, NAME_LEFT + name_width + NAME_GAP, NAME_BOTTOM - og.line_height(fonts.regular, NAME), NAME_ROOM, ANY_LINES, mut out.byline)
+    out
+}
+
+/// The largest size at which every word fits on a line and all of them on three.
+priv fn title_size(title: og.Text, font: og.Font) -> f64 {
+    // A line has to have room for a space after its last word.
+    let widest = title.widest_word(font, title_style(100.0)) / 100.0
+    for size in TITLE_SIZES {
+        if widest * size <= COLUMN - 32.0 && title.count_lines(font, title_style(size), COLUMN) <= TITLE_LINES { return size }
+    }
+    TITLE_SIZES[TITLE_SIZES.len() - 1]
+}

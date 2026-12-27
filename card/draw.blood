@@ -1,0 +1,84 @@
+namespace og.card
+
+/// Everything that cards have in common, which takes much longer to load than a card takes to draw.
+pub struct Renderer {
+    priv fonts: Fonts
+    priv art: og.Art
+    priv light: og.Light
+}
+
+priv const WIDE: f64 = 440.0
+priv const TALL: f64 = 630.0
+
+/// Colors of `@jfalava/ui-brand`: its purples, its bronze and the dark background, which is also behind the mesh.
+priv const PALETTE: [[f32; 3]; 4] = [[118.0, 32.0, 146.0], [150.0, 62.0, 9.0], [57.0, 21.0, 81.0], [27.0, 25.0, 36.0]]
+priv const FOREGROUND: [f32; 3] = [56.0, 33.0, 50.0]
+priv const MUTED: [f32; 3] = [137.0, 64.0, 25.0]
+priv const LIGHT_TEXT: [f32; 3] = [247.0, 214.0, 149.0]
+priv const BYLINE_OPACITY: f32 = 0.8
+
+/// Takes the two fonts as TrueType files, and the art as `bake/art.mjs` writes it.
+pub fn Renderer.new(regular: [u8], semibold: [u8], art: [u8]) -> Renderer fails { og.Error } {
+    Renderer {
+        fonts: Fonts { regular: og.Font.parse(regular.to_vec())?, semibold: og.Font.parse(semibold.to_vec())? }
+        art: og.Art.parse(art.to_vec())?
+        light: og.Light.new()
+    }
+}
+
+/// Draws a card as a JPEG file.
+pub fn Renderer.draw(renderer: Renderer, card: Card) -> Vec<u8> {
+    let fonts: Fonts = renderer.fonts
+    let layout = card.layout(fonts)
+    let ink = og.Ink.new()
+    ink.add_color(MUTED)
+    ink.draw(fonts.regular, layout.place, 1.0)
+    ink.draw(fonts.regular, layout.description, 1.0)
+    ink.add_color(FOREGROUND)
+    ink.draw(fonts.semibold, layout.title, 1.0)
+    ink.add_color(LIGHT_TEXT)
+    ink.draw(fonts.semibold, layout.name, 1.0)
+    ink.draw(fonts.regular, layout.byline, BYLINE_OPACITY)
+    renderer.art.draw(og.blur_blobs(renderer.light, blobs(card.seed), PALETTE[3]), ink)
+}
+
+/// The circles behind the blur. The same seed gives the same ones as in `@jfalava/ui-og`.
+pub fn blobs(seed: str) -> Vec<og.Blob> {
+    let random = Random.new(seed)
+    let out: Vec<og.Blob> = []
+    for _ in 0..5 {
+        let color = PALETTE[(random.next() * 4.0).to_u64()]
+        let x = round(random.next() * WIDE)
+        let y = round(random.next() * TALL)
+        let radius = round((0.25 + random.next() * 0.35) * TALL)
+        let opacity = round((0.55 + random.next() * 0.4) * 100.0) / 100.0
+        out.push(og.Blob { x: x.to_f32(), y: y.to_f32(), radius: radius.to_f32(), opacity: opacity.to_f32(), color })
+    }
+    out
+}
+
+priv fn round(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+/// FNV-1a over the seed, then mulberry32.
+priv struct Random { state: u32 }
+
+@overflow(wrap)
+priv fn Random.new(seed: str) -> Random {
+    let hash: u32 = 2_166_136_261
+    for c in seed.chars() {
+        // JavaScript has characters after U+FFFF in two halves, of which only the first counts.
+        let unit: u32 = if c > 0xffff { 0xd800 + ((c - 0x10000) >> 10) } else { c + 0 }
+        hash = (hash ^ unit) * 16_777_619
+    }
+    Random { state: hash }
+}
+
+/// From 0 up to 1.
+@overflow(wrap)
+priv fn Random.next(mut random: Random) -> f64 {
+    random.state += 0x6d2b_79f5
+    let t = random.state
+    t = (t ^ (t >> 15)) * (t | 1)
+    t = (t + (t ^ (t >> 7)) * (t | 61)) ^ t
+    (t ^ (t >> 14)).to_f64() / 4_294_967_296.0
+}

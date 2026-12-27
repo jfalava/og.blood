@@ -1,0 +1,168 @@
+/// Text that has been drawn but not blended yet: how much of every pixel each color covers, in the blocks it touches.
+namespace og
+
+pub struct Ink {
+    /// Luma and both chromas of each color, up to 255 and from -128 to 127.
+    priv colors: Vec<[f32; 3]> = []
+    /// For every block of the card, a bit for each color in it.
+    priv marks: Vec<u8>
+    /// For each color and block, which of the `cells` it has.
+    priv places: Vec<u16> = []
+    /// 64 pixels each, from 0 to 255.
+    priv cells: Vec<u8> = []
+    /// Room to draw a glyph in. All zeros in between.
+    priv sums: Vec<f32> = []
+}
+
+pub fn Ink.new() -> Ink { Ink { marks: Vec.filled<u8>(WIDE * TALL, 0) } }
+
+/// Adds a color, which goes over those before it. There can be up to 5.
+pub fn Ink.add_color(mut ink: Ink, rgb: [f32; 3]) {
+    ink.colors.push(to_ycc(rgb))
+    ink.places.append_copy(Vec.filled<u16>(WIDE * TALL, 0))
+}
+
+/// Draws glyphs in the color that was added last, as strong as `opacity`, which goes up to 1.
+pub fn Ink.draw(mut ink: Ink, font: Font, placed: [Placed], opacity: f32) {
+    for p in placed { draw_glyph(mut ink, font, p, opacity * 255.0) }
+}
+
+@overflow(wrap)
+priv fn draw_glyph(mut ink: Ink, font: Font, p: Placed, strength: f32) {
+    let outline = font.outline(p.glyph)
+    if outline.len() == 0 { return }
+    let scale = p.size / font.units.to_f32()
+    let (x0, y0, x1, y1) = (std.f32.INFINITY, std.f32.INFINITY, -std.f32.INFINITY, -std.f32.INFINITY)
+    for s in mut outline {
+        s.x = p.x + s.x * scale
+        s.y = p.y - s.y * scale
+        x0 = std.f32.min(x0, s.x); x1 = std.f32.max(x1, s.x); y0 = std.f32.min(y0, s.y); y1 = std.f32.max(y1, s.y)
+        if s.kind is .Curve {
+            s.cx = p.x + s.cx * scale
+            s.cy = p.y - s.cy * scale
+            x0 = std.f32.min(x0, s.cx); x1 = std.f32.max(x1, s.cx); y0 = std.f32.min(y0, s.cy); y1 = std.f32.max(y1, s.cy)
+        }
+    }
+    if x1 <= 0.0 || y1 <= 0.0 || x0 >= (WIDE * 8).to_f32() || y0 >= (TALL * 8).to_f32() { return }
+    // Whole blocks across. The last pixel of a row may spill into one more.
+    let left = std.f32.floor(x0 / 8.0).to_i32()
+    let top = std.f32.floor(y0).to_i32()
+    let blocks = (std.f32.floor(x1 / 8.0).to_i32() - left + 1).to_u64()
+    let rows = (std.f32.floor(y1).to_i32() - top + 1).to_u64()
+    let stride = blocks * 8 + 4
+    if ink.sums.len() < stride * rows + 4 { ink.sums = Vec.filled<f32>(stride * rows + 4, 0.0) }
+    let (dx, dy) = ((left * 8).to_f32(), top.to_f32())
+    let (px, py) = (0.0f32, 0.0f32)
+    for s in outline {
+        let x = s.x - dx
+        let y = s.y - dy
+        if s.kind is .Line { add_edge(mut ink.sums, stride, px, py, x, y) }
+        if s.kind is .Curve {
+            let cx = s.cx - dx
+            let cy = s.cy - dy
+            // Straight parts stay within 1/12 px of the curve.
+            let bend = std.f32.abs(px - 2.0f32 * cx + x) + std.f32.abs(py - 2.0f32 * cy + y)
+            let steps = 1 + std.f32.sqrt(bend * 3.0).to_u32()
+            let (ax, ay) = (px, py)
+            for i in 1..steps + 1 {
+                let t = i.to_f32() / steps.to_f32()
+                let u = 1.0f32 - t
+                let (nx, ny) = if i == steps { (x, y) } else { (u * u * ax + 2.0f32 * u * t * cx + t * t * x, u * u * ay + 2.0f32 * u * t * cy + t * t * y) }
+                add_edge(mut ink.sums, stride, px, py, nx, ny)
+                px = nx
+                py = ny
+            }
+        }
+        px = x
+        py = y
+    }
+    for row in 0..rows {
+        let y = top + row.to_i32()
+        let sum = 0.0f32
+        for b in 0..blocks {
+            let at = row * stride + b * 8
+            let bx = left + b.to_i32()
+            let empty = std.simd.f32x4.splat(0.0)
+            let a = std.simd.f32x4.load_slice(ink.sums, at)
+            let c = std.simd.f32x4.load_slice(ink.sums, at + 4)
+            let flat = std.simd.boolx4.all(a == empty) && std.simd.boolx4.all(c == empty)
+            if flat && std.f32.abs(sum) * strength < 0.5 { continue }
+            if y < 0 || bx < 0 || y >= (TALL * 8).to_i32() || bx >= WIDE.to_i32() {
+                for i in 0..8 { sum += ink.sums[at + i] }
+            } else {
+                let cell = cell_at(mut ink, (y >> 3).to_u64() * WIDE + bx.to_u64()) + (y & 7).to_u64() * 8
+                for i in 0..8 {
+                    sum += ink.sums[at + i]
+                    let cover = (std.f32.min(std.f32.abs(sum), 1.0) * strength + 0.5).to_u32()
+                    ink.cells[cell + i] = std.num.min(ink.cells[cell + i].to_u32() + cover, 255).to_u8()
+                }
+            }
+            std.simd.f32x4.store_slice(empty, mut ink.sums, at)
+            std.simd.f32x4.store_slice(empty, mut ink.sums, at + 4)
+        }
+        std.simd.f32x4.store_slice(std.simd.f32x4.splat(0.0), mut ink.sums, row * stride + blocks * 8)
+    }
+}
+
+/// Where the last color's pixels of a block start in `cells`.
+@inline
+@overflow(wrap)
+priv fn cell_at(mut ink: Ink, block: u64) -> u64 {
+    let color = ink.colors.len() - 1
+    let bit = (1u32 << color.to_u32()).to_u8()
+    let place = color * WIDE * TALL + block
+    if ink.marks[block] & bit == 0 {
+        ink.marks[block] |= bit
+        ink.places[place] = (ink.cells.len() / 64).to_u16()
+        for _ in 0..64 { ink.cells.push(0) }
+    }
+    ink.places[place].to_u64() * 64
+}
+
+/// Adds the area to the right of an edge to `sums`: in every row, summing up to a pixel gives how much of it is covered.
+@inline
+@overflow(wrap)
+priv fn add_edge(mut sums: [f32], stride: u64, ax: f32, ay: f32, bx: f32, by: f32) {
+    if ay == by { return }
+    let way: f32 = if ay < by { 1.0 } else { -1.0 }
+    let (x0, y0, x1, y1) = if ay < by { (ax, ay, bx, by) } else { (bx, by, ax, ay) }
+    let slope = (x1 - x0) / (y1 - y0)
+    let (low, high) = (std.f32.min(x0, x1), std.f32.max(x0, x1))
+    let x = x0
+    let y = y0.to_u32()
+    while y.to_f32() < y1 {
+        let row = y.to_u64() * stride
+        let tall = std.f32.min((y + 1).to_f32(), y1) - std.f32.max(y.to_f32(), y0)
+        let next = std.f32.max(std.f32.min(x + slope * tall, high), low)
+        let d = tall * way
+        let (l, r) = if x < next { (x, next) } else { (next, x) }
+        let first = l.to_u32()
+        let last = r.to_u32()
+        let at = row + first.to_u64()
+        if first == last {
+            // The edge stays in one pixel, and covers what is right of its middle.
+            let share = 0.5f32 * (l + r) - first.to_f32()
+            sums[at] += d - d * share
+            sums[at + 1] += d * share
+        } else {
+            // How much of each pixel is right of the edge grows by a triangle, some full steps and another triangle.
+            let step = d / (r - l)
+            let enter = 1.0f32 - (l - first.to_f32())
+            let leave = r - last.to_f32()
+            let before = 0.5f32 * step * enter * enter
+            sums[at] += before
+            for i in 1..(last - first).to_u64() {
+                let area = step * (enter + i.to_f32() - 0.5f32)
+                sums[at + i] += area - before
+                before = area
+            }
+            // Up to the end of the last pixel, all of `d` is right of the edge but for a triangle.
+            let rest = 0.5f32 * step * leave * leave
+            let end = at + (last - first).to_u64()
+            sums[end] += d - rest - before
+            sums[end + 1] += rest
+        }
+        x = next
+        y += 1
+    }
+}

@@ -1,0 +1,11 @@
+/out/
+/node_modules/
+/wasm/*.wasm
+/wasm/*.bin
+/wasm/cards.d.mts
+/wasm/NOTICE
+/wasm/LICENSE
+/bench/*.json
+.wrangler/
+/.amp/in/
+/.amp/portals/

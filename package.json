@@ -1,0 +1,21 @@
+{
+  "name": "og.blood",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "art": "node bake/art.mjs && cp node_modules/@jfalava/ui-brand/ttf/IBMPlexSans-Regular.ttf wasm/regular.bin && cp node_modules/@jfalava/ui-brand/ttf/IBMPlexSans-SemiBold.ttf wasm/semibold.bin",
+    "build": "mkdir -p out && blood build og.wasm.c_open --emit cdylib --target wasm32-unknown-unknown -o wasm/og.wasm && blood build og.check.c_font --emit cdylib --target wasm32-unknown-unknown -o out/check.wasm",
+    "check": "node check/shape.mjs && node check/layout.mjs && node check/pixels.mjs",
+    "bench": "node bench/run.mjs"
+  },
+  "devDependencies": {
+    "@jfalava/ui-brand": "0.6.0",
+    "@jfalava/ui-og": "0.6.0",
+    "@resvg/resvg-js": "2.6.2",
+    "@takumi-rs/wasm": "2.24.1",
+    "harfbuzzjs": "0.10.0",
+    "linebreak": "1.1.0",
+    "sharp": "0.35.6",
+    "wrangler": "4.177.0"
+  }
+}
