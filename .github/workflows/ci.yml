@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The same as in Amp orbs, so versions are only in one place. It bakes the art and builds the modules too.
+      - run: .agents/setup
+      - run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: npm run check
+      # Times differ too much between runners for a limit, but this fails if a card can't be drawn in workerd.
+      - run: npm run bench
