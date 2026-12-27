@@ -1,22 +1,17 @@
-/**
- * What a card says. Everything but the seed may be empty.
- *
- * @typedef {object} Card
- * @property {string} seed What the mesh depends on, such as the page's address. The same one always gives the same mesh.
- * @property {string} place Where the page is, above the title.
- * @property {string} title
- * @property {string} description
- * @property {string} name In the panel.
- * @property {string} byline After the name.
- */
-
-/** Enough for any card seen so far. A longer one is drawn again with more room. */
+/** Enough for most cards. One that takes more is drawn again with more room. */
 const ROOM = 512 * 1024;
 
 const bytesOf = (source) => (ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : new Uint8Array(source));
 
-/** An instance with a theme loaded. Returns what draws a card from its texts. */
-const start = (module, theme) => {
+/** The names of a template's texts, in the order the module takes them. */
+const namesOf = (file) => {
+  const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+  const start = view.getUint32(32, true);
+  return JSON.parse(new TextDecoder().decode(file.subarray(start, start + view.getUint32(36, true))));
+};
+
+/** An instance with a template loaded. Returns what draws a card from its seed and texts. */
+const start = (module, file) => {
   const { exports: wasm } = new WebAssembly.Instance(module, {});
   wasm.__wasm_call_ctors?.();
   const alloc = (size) => {
@@ -25,24 +20,19 @@ const start = (module, theme) => {
     return at;
   };
   const free = (at, size) => wasm.blood_free(at, Math.max(size, 1));
-  const put = (bytes) => {
-    const at = alloc(bytes.length);
-    new Uint8Array(wasm.memory.buffer).set(bytes, at);
-    return at;
-  };
-  const file = bytesOf(theme);
-  const place = put(file);
+  const place = alloc(file.length);
+  new Uint8Array(wasm.memory.buffer).set(file, place);
   const handle = wasm.og_open(place, file.length);
-  if (!handle) throw new Error("og: this isn't a theme of this version, or one of its fonts can't be read");
+  if (!handle) throw new Error("og: this isn't a template of this version, or one of its fonts can't be read");
   free(place, file.length);
   let room = ROOM;
   let out = alloc(room);
-  const ends = alloc(24);
   const encoder = new TextEncoder();
   return (fields) => {
     const parts = fields.map((field) => encoder.encode(field));
     const size = parts.reduce((sum, { length }) => sum + length, 0);
     const text = alloc(size);
+    const ends = alloc(parts.length * 4);
     const lengths = new Uint32Array(wasm.memory.buffer, ends, parts.length);
     const memory = new Uint8Array(wasm.memory.buffer);
     parts.reduce((at, part, i) => {
@@ -56,28 +46,39 @@ const start = (module, theme) => {
       out = alloc(room);
       length = wasm.og_draw(handle, text, size, ends, parts.length, out, room) >>> 0;
     }
+    free(ends, parts.length * 4);
     free(text, size);
     return new Uint8Array(wasm.memory.buffer, out, length).slice();
   };
 };
 
 /**
- * Loads a theme and draws one card, as the first ones are slower. Returns a function that draws a card as a JPEG file of 1200 by 630 pixels.
+ * Draws a card as a JPEG file, from its texts by their names in the template. A text that is empty or missing isn't drawn. The seed is what
+ * the mesh depends on, such as the page's address: the same one always gives the same mesh.
+ *
+ * @typedef {(texts: Record<string, string>, seed?: string) => Uint8Array<ArrayBuffer>} Draw
+ */
+
+/**
+ * Loads a template and draws one card, as the first ones are slower.
  *
  * @param {WebAssembly.Module} module
- * @param {BufferSource} theme
- * @returns {(card: Card) => Uint8Array<ArrayBuffer>}
+ * @param {BufferSource} template
+ * @returns {Draw}
  */
-export const load = (module, theme) => {
-  let instance;
-  const drawCard = ({ seed, place, title, description, name, byline }) => {
-    const draw = instance ?? start(module, theme);
+export const load = (module, template) => {
+  const file = bytesOf(template);
+  let instance = start(module, file);
+  const names = namesOf(file);
+  const drawCard = (texts, seed = "") => {
+    for (const name in texts) if (!names.includes(name)) throw new Error(`og: the template has no text named ${name}`);
+    const draw = instance ?? start(module, file);
     // What traps leaves its instance in an unknown state, so only one that gets to the end is used again.
     instance = undefined;
-    const file = draw([seed, place, title, description, name, byline]);
+    const card = draw([seed, ...names.map((name) => texts[name] ?? "")]);
     instance = draw;
-    return file;
+    return card;
   };
-  drawCard({ seed: "", place: "Share cards", title: "The first card", description: "Has every kind of text, so that all code is ready.", name: "og", byline: "by" });
+  drawCard(Object.fromEntries(names.map((name) => [name, "All of a card's code is ready once it has run."])));
   return drawCard;
 };

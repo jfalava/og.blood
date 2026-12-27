@@ -1,7 +1,7 @@
 {
   "name": "@jfalava/og",
-  "version": "0.2.0",
-  "description": "Draws share cards (OpenGraph images) in WebAssembly from a theme of your own, on Cloudflare Workers, Node.js and Bun. Written in Blood.",
+  "version": "0.3.0",
+  "description": "Draws share cards (OpenGraph images) of your own design in WebAssembly, on Cloudflare Workers, Node.js and Bun. Written in Blood.",
   "keywords": [
     "og-image",
     "opengraph",

@@ -1,4 +1,4 @@
-/// Breaks text into lines and places its glyphs the way Satori does, so that cards keep the layout they have today.
+/// Breaks text into lines and places its glyphs the way Satori does, so that a card looks the same as with that.
 namespace og
 
 /// A text in one font, shaped once for any size.
@@ -118,13 +118,12 @@ priv fn Text.rows(text: Text, font: Font, style: Style, width: f64, limit: u64) 
     rows
 }
 
-pub fn Text.count_lines(text: Text, font: Font, style: Style, width: f64) -> u64 { text.rows(font, style, width, std.u64.MAX).len() }
-
-/// The width of the text on one line.
-pub fn Text.width(text: Text, font: Font, style: Style) -> f64 {
-    let sum = 0.0
-    for word in text.words { sum += width_of(word.all, font, style) }
-    ceil_layout(sum)
+/// How many lines the text takes in a box of `width`, and how wide the widest one is.
+pub fn Text.measure(text: Text, font: Font, style: Style, width: f64) -> (u64, f64) {
+    let rows = text.rows(font, style, width, std.u64.MAX)
+    let widest = 0.0
+    for row in rows { widest = std.f64.max(widest, row.width) }
+    (rows.len(), ceil_layout(widest))
 }
 
 /// The width of the widest part between two spaces.
@@ -152,9 +151,9 @@ priv fn baseline(font: Font, style: Style) -> f64 {
     up + std.f64.floor((height - up - down) / 2.0)
 }
 
-/// Adds the glyphs of the text in a box of `width`, which starts at `left` and `top`, to `out`. After `limit` lines the rest of
-/// the text becomes an ellipsis.
-pub fn Text.place(text: Text, font: Font, style: Style, left: f64, top: f64, width: f64, limit: u64, mut out: Vec<Placed>) {
+/// Adds the glyphs of the text in a box of `width`, which starts at `left` and `top`, to `out`. `across` is where lines go in it, from
+/// 0 for the left to 1 for the right. After `limit` lines the rest of the text becomes an ellipsis.
+pub fn Text.place(text: Text, font: Font, style: Style, left: f64, top: f64, width: f64, across: f64, limit: u64, mut out: Vec<Placed>) {
     let codes: [u32] = text.line.codes
     let rows = text.rows(font, style, width, limit)
     for r in 0..rows.len() {
@@ -164,7 +163,10 @@ pub fn Text.place(text: Text, font: Font, style: Style, left: f64, top: f64, wid
         let more = r + 1 < rows.len()
         let cut = r + 1 == limit && (more || row.width > width)
         let dots = if cut { width_of(extent(font.shape([ELLIPSIS], 0, 1, text.spaced)), font, style) } else { 0.0 }
+        // How wide a cut line gets only shows at its end, so that one moves then.
+        let shift = if cut { 0.0 } else { (width - row.width) * across }
         let current = 0.0
+        let first = out.len()
         // What has to be drawn as one, so that it has kerning: everything up to the next space.
         let run: Option<(u64, f64)> = .None
         for i in row.first..row.last {
@@ -178,8 +180,8 @@ pub fn Text.place(text: Text, font: Font, style: Style, left: f64, top: f64, wid
             while at < word.to {
                 let end = if apart { next_part(codes, at, word.to) } else { word.to }
                 let part = if apart { width_of(extent(font.shape(codes, at, end, text.spaced)), font, style) } else { w }
-                // Satori puts words at whole pixels as soon as there are two lines.
-                let offset = if rows.len() > 1 { round(x) } else { x }
+                // Satori puts words at whole pixels as soon as there are two lines, or one that isn't on the left.
+                let offset = if rows.len() > 1 || across != 0.0 { round(x + shift) } else { x }
                 let (start, from) = run ?? (at, offset)
                 let last = end == word.to && i + 1 == row.last
                 if cut && (offset + part + dots > width || (last && more)) {
@@ -187,6 +189,9 @@ pub fn Text.place(text: Text, font: Font, style: Style, left: f64, top: f64, wid
                     let shown = codes[start..kept].to_vec()
                     shown.push(ELLIPSIS)
                     add_run(font.shape(shown, 0, shown.len(), text.spaced), font, style, left + from, y, mut out)
+                    let end = offset + width_of(extent(font.shape(codes, at, kept, text.spaced)), font, style) + dots
+                    let left_over = round((width - end) * across).to_f32()
+                    if left_over != 0.0 { for i in first..out.len() { out[i].x += left_over } }
                     return
                 }
                 if (codes[end - 1] == ' ' && (end == at + 1 || !apart)) || last {

@@ -1,4 +1,4 @@
-/// A share card: a paper with a place, title and description, next to a panel with a blurred mesh and a name. A theme has the rest.
+/// Draws a card from a template, which has everything but what the card says.
 Package {
     name: "og.card"
     version: "0.1.0"

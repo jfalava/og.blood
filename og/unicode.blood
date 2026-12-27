@@ -25,8 +25,8 @@ priv fn line_class(code: u32) -> u32 { properties(code) & 63 }
 priv fn word_class(code: u32) -> u32 { (properties(code) >> 7) & 15 }
 priv fn is_pictograph(code: u32) -> bool { properties(code) & 64 != 0 }
 /// Whether a character changes the one before it, such as an accent. Controls have the same class for lines.
-priv fn is_mark(code: u32) -> bool { code >= 0x300 && !(code >= 0x200b && code <= 0x206f) && code < 0xe0000 && line_class(code) == COMBINING }
-priv fn combining_class(code: u32) -> u8 { if code >= 0x300 && code < 0x370 { MARKS[code - 0x300] } else { 0 } }
+priv fn is_mark(code: u32) -> bool { (code >= 0x300 && code < 0x370) || code >= 0x370 && !(code >= 0x200b && code <= 0x206f) && code < 0xe0000 && line_class(code) == COMBINING }
+priv fn combining_class(code: u32) -> u8 { if code >= 0x300 && code < 0x370 { MARKS[code - 0x300] } else if code >= 0x483 && code < 0x488 { 230 } else { 0 } }
 
 /// Characters that fonts may draw but text never shows.
 priv fn is_hidden(code: u32) -> bool {
@@ -131,26 +131,6 @@ priv fn is_attached(class: u32) -> bool { class == W_EXTEND || class == W_JOINER
 priv fn in_letters(class: u32) -> bool { class == W_QUOTE || class == W_BOTH || class == W_IN_LETTERS }
 priv fn in_numbers(class: u32) -> bool { class == W_QUOTE || class == W_BOTH || class == W_IN_NUMBERS }
 
-/// Uppercase letters that take more than one character, for alphabets that the brand's fonts have.
-priv const LONG_CAPITALS: [(u32, [u32; 3]); 18] = [
-    (0xdf, [0x53, 0x53, 0]), (0x149, [0x2bc, 0x4e, 0]), (0x1f0, [0x4a, 0x30c, 0]), (0x390, [0x399, 0x308, 0x301]), (0x3b0, [0x3a5, 0x308, 0x301]),
-    (0x587, [0x535, 0x552, 0]), (0x1e96, [0x48, 0x331, 0]), (0x1e97, [0x54, 0x308, 0]), (0x1e98, [0x57, 0x30a, 0]), (0x1e99, [0x59, 0x30a, 0]),
-    (0x1e9a, [0x41, 0x2be, 0]), (0xfb00, [0x46, 0x46, 0]), (0xfb01, [0x46, 0x49, 0]), (0xfb02, [0x46, 0x4c, 0]), (0xfb03, [0x46, 0x46, 0x49]),
-    (0xfb04, [0x46, 0x46, 0x4c]), (0xfb05, [0x53, 0x54, 0]), (0xfb06, [0x53, 0x54, 0]),
-]
-
-/// `text` in capital letters.
-pub fn uppercase(text: str) -> str {
-    let out = ""
-    for c in text.chars() {
-        let long: Option<u64> = if c < 0xdf { .None } else { LONG_CAPITALS.find_index({ l => l.0 == c }) }
-        if long is .Some(at) {
-            for part in LONG_CAPITALS[at].1 { if part > 0 { out.push_scalar(part) } }
-        } else { out.push_char(std.text.upper_char(c)) }
-    }
-    out
-}
-
 /// `text` without emoji: pictographs, flags, skin tones and what turns characters into emoji, and the joiner after any of them.
 /// Pictographs that `font` draws as text stay, such as ©.
 pub fn without_emoji(text: str, font: Font) -> str {
@@ -165,13 +145,12 @@ pub fn without_emoji(text: str, font: Font) -> str {
     out
 }
 
-/// `text` with every run of spaces and line ends as one space, and none around it. `all` includes spaces that no line can end
-/// at, and those of other widths.
-pub fn collapse_spaces(text: str, all: bool) -> str {
+/// `text` with every run of spaces and line ends as one space, and none around it. Spaces that no line can end at stay.
+pub fn collapse_spaces(text: str) -> str {
     let out = ""
     let gap = false
     for c in text.chars() {
-        if c == ' ' || (c >= 9 && c <= 13) || c == 0x85 || c == 0x2028 || c == 0x2029 || (all && is_space(c)) { gap = true; continue }
+        if c == ' ' || (c >= 9 && c <= 13) || c == 0x85 || c == 0x2028 || c == 0x2029 { gap = true; continue }
         if gap && out.len() > 0 { out.push(" ") }
         gap = false
         out.push_char(c)

@@ -1,17 +1,13 @@
 namespace og
 
-/// Pixels across the card and down. The last row of blocks reaches two pixels past it.
-pub const WIDTH: u64 = 1200
-pub const HEIGHT: u64 = 630
-/// Blocks of 8 by 8 pixels: across the paper, across the card, down, and across the panel.
-priv const PAPER: u64 = 95
-priv const WIDE: u64 = 150
-priv const TALL: u64 = 79
-pub const PANEL: u64 = 55
-
-/// The part of a card that never changes, as `wasm/bake.mjs` writes it. The fields are where its parts start.
+/// The part of a card that never changes, as `wasm/bake.mjs` writes it. Offsets are from the start of `bytes`.
 pub struct Art {
     priv bytes: Vec<u8>
+    /// In px, and in blocks of 8 by 8 px. The last blocks may reach past the card.
+    pub width: u64
+    pub height: u64
+    pub wide: u64
+    pub tall: u64
     /// Everything before the picture in a JPEG file.
     priv header: Vec<u8>
     /// For luma, then for chroma.
@@ -19,38 +15,59 @@ pub struct Art {
     /// One over the quantizers of the first three coefficients.
     priv firsts: [[f32; 3]; 2]
     priv codes: [Codes; 2]
-    /// The first coefficient of every component of the paper's blocks, and at which bit of `bits` it starts, as `i16` and `u32`.
+    /// A `u32` for every block of the card: which one of its kind it is, plus its kind times 2^30.
+    priv blocks: u64
+    /// Still blocks, which nothing but text changes. `levels` and `starts` have the first coefficient of each component, and at which
+    /// bit of `bits` it starts, as `i16` and `u32`. A block after another kind has nothing before it.
     priv levels: u64
     priv starts: u64
-    /// The paper as JPEG would have it if a row of blocks had nothing before it.
     priv bits: u64
-    /// The paper's pixels, 64 for each component of a block, as `i8`.
+    /// Where their pixels are, as `u32`: 64 `i8` for each component, for one or more blocks that look the same.
+    priv places: u64
     priv pixels: u64
-    /// A pixel of the panel is `add` plus the mesh times `show` / 255. `edge` has what to add to the chromas, of which only the
-    /// first column has any.
+    /// A pixel over the mesh is `add` plus the mesh times `show` / 255. Smooth blocks come first here, then mixed ones, of which there
+    /// are `smooth` before. `edge` has what mixed blocks add to the chromas.
+    priv smooth: u64
     priv add: u64
     priv show: u64
     priv edge: u64
-    /// The same for blocks after the first column, as coefficients in zigzag order: pairs of `i16`, a constant in 1/2048 and what the mesh gets
-    /// multiplied by in 1/524288. `means` has pairs of `f32` for the first coefficient, as averages of `add` and `show`.
+    /// Smooth blocks as coefficients in zigzag order: pairs of `i16`, a constant in 1/2048 and what the mesh gets multiplied by in
+    /// 1/524288. `means` has pairs of `f32` for the first coefficient, as averages of `add` and `show`.
     priv grain: u64
     priv means: u64
 }
 
+/// Kinds of blocks.
+priv const STILL: u32 = 0
+priv const SMOOTH: u32 = 1
+
 pub fn Art.parse(move bytes: Vec<u8>) -> Art fails { Error } {
-    if bytes.len() < 88 || !bytes[0..15].eq(b"og.blood art 1\n") { fail Error.Malformed }
+    if bytes.len() < 96 || !bytes[0..15].eq(b"og.blood art 2\n") { fail Error.Malformed }
     // First come the quantizers, 64 of luma and 64 of chroma, and Huffman tables for DC and AC of luma, then of chroma.
-    let at = [0u64; 14]
-    for i in 0..14 { at[i] = std.bytes.load_u32_le(bytes, 16 + i * 4).to_u64() }
-    if bytes.len() < at[13] + (PANEL - 1) * TALL * 8 { fail Error.Malformed }
+    let at = [0u64; 17]
+    for i in 0..17 { at[i] = std.bytes.load_u32_le(bytes, 16 + i * 4).to_u64() }
+    if bytes.len() < at[5] + 12 { fail Error.Malformed }
+    let width = std.bytes.load_u32_le(bytes, at[5]).to_u64()
+    let height = std.bytes.load_u32_le(bytes, at[5] + 4).to_u64()
+    let smooth = std.bytes.load_u32_le(bytes, at[5] + 8).to_u64()
+    if width == 0 || height == 0 || bytes.len() < at[16] + smooth * 8 { fail Error.Malformed }
     Art {
-        header: jpeg_header(bytes, at)
+        width, height, wide: (width + 7) / 8, tall: (height + 7) / 8, smooth
+        header: jpeg_header(bytes, at, width, height)
         scales: [dct_scales(bytes[at[0]..at[0] + 64]), dct_scales(bytes[at[0] + 64..at[0] + 128])]
         firsts: [first_steps(bytes, at[0]), first_steps(bytes, at[0] + 64)]
         codes: [codes_from(bytes, at[1], at[2]), codes_from(bytes, at[3], at[4])]
-        levels: at[5], starts: at[6], bits: at[7], pixels: at[8]
-        add: at[9], show: at[10], edge: at[11], grain: at[12], means: at[13], bytes: move bytes
+        blocks: at[6], levels: at[7], starts: at[8], bits: at[9], places: at[10], pixels: at[11]
+        add: at[12], show: at[13], edge: at[14], grain: at[15], means: at[16], bytes: move bytes
     }
 }
 
 priv fn first_steps(bytes: [u8], at: u64) -> [f32; 3] { [1.0 / bytes[at].to_f32(), 1.0 / bytes[at + 1].to_f32(), 1.0 / bytes[at + 8].to_f32()] }
+
+/// The kind of a block of the card, and which one of these it is.
+@inline
+@overflow(wrap)
+pub fn Art.block_at(art: Art, place: u64) -> (u32, u64) {
+    let block = std.bytes.load_u32_le(art.bytes, art.blocks + place * 4)
+    (block >> 30, (block & 0x3fff_ffff).to_u64())
+}

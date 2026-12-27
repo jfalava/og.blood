@@ -1,0 +1,123 @@
+/// Everything about a card but what it says: its size, art, mesh and fonts, and where its texts go. `wasm/bake.mjs` writes it as one file.
+namespace og.card
+
+/// Where a side of a text is: at `at` px, that far from another text, or up to the text itself.
+@derive(Copy)
+priv struct Side {
+    kind: Side.Kind
+    at: f64
+    other: u64
+}
+
+@derive(Copy, Eq)
+priv enum Side.Kind { Free, Fixed, Next }
+
+/// One of a card's texts.
+priv struct Spot {
+    font: u64
+    /// The first of these that fits is its size. `slack` is how much wider than a word the text has to be for that.
+    sizes: Vec<f64>
+    slack: f64
+    spacing: f64
+    leading: f64
+    color: [f32; 3]
+    opacity: f32
+    /// After this many lines comes an ellipsis.
+    lines: u64
+    /// Whether it can have more than one line at all.
+    wraps: bool
+    left: Side
+    top: Side
+    bottom: Side
+    /// How wide lines get, or 0 for up to the card's right side.
+    width: f64
+    /// Where it goes if there is more room than it needs, from 0 for left or top to 1 for right or bottom.
+    across: f64
+    down: f64
+}
+
+/// Random circles behind the blur. Each radius, in px, and opacity is somewhere from the first number up to that plus the second.
+priv struct Circles {
+    count: u64
+    width: f64
+    height: f64
+    radius: (f64, f64)
+    opacity: (f64, f64)
+    colors: Vec<[f32; 3]>
+}
+
+/// Takes much longer to load than a card takes to draw.
+pub struct Template {
+    priv art: og.Art
+    priv light: og.Light
+    /// Without circles there is no mesh.
+    priv mesh: og.Mesh
+    priv circles: Circles
+    pub fonts: Vec<og.Font>
+    pub texts: Vec<Spot>
+}
+
+/// The numbers of a template, in the order that `wasm/bake.mjs` writes them.
+priv struct Numbers {
+    values: Vec<f64>
+    at: u64 = 0
+}
+
+priv fn Numbers.next(mut numbers: Numbers) -> f64 {
+    numbers.at += 1
+    numbers.values[numbers.at - 1]
+}
+priv fn Numbers.count(mut numbers: Numbers) -> u64 { numbers.next().to_u64() }
+priv fn Numbers.color(mut numbers: Numbers) -> [f32; 3] { [numbers.next().to_f32(), numbers.next().to_f32(), numbers.next().to_f32()] }
+priv fn Numbers.side(mut numbers: Numbers) -> Side {
+    let kind = numbers.count()
+    Side { kind: if kind == 0 { .Free } else if kind == 1 { .Fixed } else { .Next }, at: numbers.next(), other: numbers.count() }
+}
+
+/// Where a part of the file starts and ends.
+priv fn part(bytes: [u8], i: u64) -> (u64, u64) fails { og.Error } {
+    if bytes.len() < 24 + i * 8 { fail og.Error.Malformed }
+    let start = std.bytes.load_u32_le(bytes, 16 + i * 8).to_u64()
+    let end = start + std.bytes.load_u32_le(bytes, 20 + i * 8).to_u64()
+    if end > bytes.len() { fail og.Error.Malformed }
+    (start, end)
+}
+
+pub fn Template.parse(bytes: [u8]) -> Template fails { og.Error } {
+    if bytes.len() < 48 || !bytes[0..16].eq(b"og.blood card 1\n") { fail og.Error.Malformed }
+    // The art, the numbers, the names of the texts, which only the loader reads, and then the fonts.
+    let art = part(bytes, 0)?
+    let (from, to) = part(bytes, 1)?
+    let numbers = Numbers { values: [] }
+    let at = from
+    while at + 8 <= to {
+        numbers.values.push(std.f64.from_bits(std.bytes.load_u64_le(bytes, at)))
+        at += 8
+    }
+    let circles = Circles { count: numbers.count(), width: numbers.next(), height: numbers.next(), radius: (numbers.next(), numbers.next()), opacity: (numbers.next(), numbers.next()), colors: [] }
+    for _ in 0..numbers.count() { circles.colors.push(numbers.color()) }
+    let mesh = og.Mesh {
+        x: numbers.next(), y: numbers.next(), background: numbers.color()
+        left: numbers.count(), top: numbers.count(), wide: numbers.count(), tall: numbers.count()
+        cell: numbers.next().to_f32(), blur: []
+    }
+    for _ in 0..numbers.count() { mesh.blur.push(numbers.next().to_f32()) }
+    let fonts: Vec<og.Font> = []
+    for i in 0..numbers.count() {
+        let (start, end) = part(bytes, 3 + i)?
+        fonts.push(og.Font.parse(bytes[start..end].to_vec())?)
+    }
+    let texts: Vec<Spot> = []
+    for _ in 0..numbers.count() {
+        let spot = Spot {
+            font: numbers.count(), slack: numbers.next(), spacing: numbers.next(), leading: numbers.next()
+            color: numbers.color(), opacity: numbers.next().to_f32()
+            lines: numbers.count(), wraps: numbers.next() != 0.0
+            left: numbers.side(), top: numbers.side(), bottom: numbers.side()
+            width: numbers.next(), across: numbers.next(), down: numbers.next(), sizes: []
+        }
+        for _ in 0..numbers.count() { spot.sizes.push(numbers.next()) }
+        texts.push(move spot)
+    }
+    Template { art: og.Art.parse(bytes[art.0..art.1].to_vec())?, light: og.Light.new(), mesh: move mesh, circles: move circles, fonts: move fonts, texts: move texts }
+}

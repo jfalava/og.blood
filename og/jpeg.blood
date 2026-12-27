@@ -73,8 +73,8 @@ priv fn Bits.put(mut bits: Bits, mut out: [u8], value: u64, count: u32) {
 @inline(always)
 priv fn Bits.put_code(mut bits: Bits, mut out: [u8], code: u32, low: u32) { bits.put(mut out, ((code >> 5) | low).to_u64(), code & 31) }
 
-/// A row of blocks can't get longer: a coefficient takes at most 27 bits, and there are 64 in each of 3 components.
-priv const ROW_BYTES: u64 = WIDE * 3 * 64 * 27 / 8 + 16
+/// A block can't get longer: a coefficient takes at most 27 bits, and there are 64 in each of 3 components.
+priv const BLOCK_BYTES: u64 = 3 * 64 * 27 / 8
 
 /// Moves a finished row to the file. JPEG wants a zero after every byte with all bits set.
 @overflow(wrap)
@@ -102,7 +102,7 @@ priv fn push_u16(mut out: Vec<u8>, value: u64) {
 }
 
 /// `at` has where the quantizers and the four Huffman tables start.
-priv fn jpeg_header(bytes: [u8], at: [u64]) -> Vec<u8> {
+priv fn jpeg_header(bytes: [u8], at: [u64], width: u64, height: u64) -> Vec<u8> {
     let out = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00".to_vec()
     for table in 0..2 {
         push_u16(mut out, 0xffdb)
@@ -113,8 +113,8 @@ priv fn jpeg_header(bytes: [u8], at: [u64]) -> Vec<u8> {
     push_u16(mut out, 0xffc0)
     push_u16(mut out, 17)
     out.push(8)
-    push_u16(mut out, HEIGHT)
-    push_u16(mut out, WIDTH)
+    push_u16(mut out, height)
+    push_u16(mut out, width)
     out.push_bytes([3, 1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1])
     for table in 0..4 {
         let symbols: u64 = if table % 2 == 0 { 12 } else { 162 }
@@ -157,45 +157,51 @@ priv fn put_block(mut bits: Bits, mut out: [u8], codes: Codes, block: [i32; 64],
     bits = b
 }
 
-/// The card with the panel's `mesh`, as `blur_blobs` returns it, and `ink` on top.
+/// The card with `mesh` behind the art and `ink` on top.
 @overflow(wrap)
-pub fn Art.draw(art: Art, mesh: [f32], ink: Ink) -> Vec<u8> {
+pub fn Art.draw(art: Art, mesh: Field, ink: Ink) -> Vec<u8> {
     let file = Vec.with_capacity<u8>(200_000)
     file.push_bytes(art.header)
-    let row = Vec.filled<u8>(ROW_BYTES, 0)
+    let row = Vec.filled<u8>(art.wide * BLOCK_BYTES + 16, 0)
     let bits = Bits {}
     let block = [0i32; 64]
     let pixels = [0.0f32; 64]
     let before = [0i32; 3]
-    for by in 0..TALL {
+    for by in 0..art.tall {
         let bx: u64 = 0
-        while bx < PAPER {
-            let end = bx
-            while end < PAPER && ink.marks[by * WIDE + end] == 0 { end += 1 }
-            if end > bx { art.copy_paper(mut bits, mut row, by * PAPER + bx, by * PAPER + end, mut before) }
-            bx = end
-            while bx < PAPER && ink.marks[by * WIDE + bx] != 0 {
+        let after_still = false
+        while bx < art.wide {
+            let place = by * art.wide + bx
+            let (kind, n) = art.block_at(place)
+            if kind == STILL && ink.marks[place] == 0 {
+                let count: u64 = 1
+                while bx + count < art.wide && ink.marks[place + count] == 0 && art.block_at(place + count).0 == STILL { count += 1 }
+                art.copy_still(mut bits, mut row, n, n + count, after_still, mut before)
+                after_still = true
+                bx += count
+                continue
+            }
+            after_still = kind == STILL
+            bx += 1
+            if kind == STILL {
+                let from = art.pixels + std.bytes.load_u32_le(art.bytes, art.places + n * 4).to_u64()
                 for q in 0..3 {
-                    let from = art.pixels + ((by * PAPER + bx) * 3 + q) * 64
-                    let levels = art.bytes[from..from + 64]
+                    let levels = art.bytes[from + q * 64..from + q * 64 + 64]
                     for i in 0..64 { pixels[i] = levels[i].to_i8().to_f32() }
-                    ink.blend(mut pixels, by * WIDE + bx, q)
+                    ink.blend(mut pixels, place, q)
                     before[q] = art.put_pixels(mut bits, mut row, pixels, q, mut block, before[q])
                 }
-                bx += 1
+                continue
             }
-        }
-        for x in 0..PANEL {
-            let corners = (by * (PANEL + 1) + x) * 4
-            let place = by * WIDE + PAPER + x
-            if x > 0 && ink.marks[place] == 0 {
-                art.put_grain(mut bits, mut row, by * (PANEL - 1) + x - 1, mesh, corners, mut block, mut before)
+            let corner = mesh.corner(bx - 1, by)
+            if kind == SMOOTH && ink.marks[place] == 0 {
+                art.put_smooth(mut bits, mut row, n, mesh, corner, mut block, mut before)
                 continue
             }
             for q in 0..3 {
-                art.panel_pixels(mut pixels, by * PANEL + x, q, mesh, corners + q)
-                if x == 0 && q > 0 {
-                    let from = art.edge + (by * 2 + q - 1) * 64
+                art.mesh_pixels(mut pixels, if kind == SMOOTH { n } else { art.smooth + n }, q, mesh, corner + q)
+                if kind != SMOOTH && q > 0 {
+                    let from = art.edge + (n * 2 + q - 1) * 64
                     let levels = art.bytes[from..from + 64]
                     for i in 0..64 { pixels[i] += levels[i].to_i8().to_f32() }
                 }
@@ -203,7 +209,7 @@ pub fn Art.draw(art: Art, mesh: [f32], ink: Ink) -> Vec<u8> {
                 before[q] = art.put_pixels(mut bits, mut row, pixels, q, mut block, before[q])
             }
         }
-        if by + 1 == TALL { bits.put(mut row, 127, 7) }
+        if by + 1 == art.tall { bits.put(mut row, 127, 7) }
         flush(mut bits, row, mut file)
     }
     file.push_bytes([0xff, 0xd9])
@@ -216,16 +222,16 @@ priv fn level_at(art: Art, i: u64) -> i32 { std.bytes.load_u16_le(art.bytes, art
 @inline
 priv fn start_at(art: Art, i: u64) -> u64 { std.bytes.load_u32_le(art.bytes, art.starts + i * 4).to_u64() }
 
-/// Copies the finished paper from one block up to another in the same row. Only the first coefficients of the first block are
-/// new, as they are relative to the block before it.
-priv fn Art.copy_paper(art: Art, mut bits: Bits, mut out: [u8], from: u64, to: u64, mut before: [i32; 3]) {
+/// Copies finished blocks from one still block up to another in the same row. Only the first coefficients of the first block are
+/// new, as they are relative to the block before it. `after_still` is whether that is a still one too.
+priv fn Art.copy_still(art: Art, mut bits: Bits, mut out: [u8], from: u64, to: u64, after_still: bool, mut before: [i32; 3]) {
     for q in 0..3 {
         let i = from * 3 + q
         let codes: [u32] = art.codes[std.num.min(q, 1)].dc
         let level = level_at(art, i)
         let (size, low) = magnitude(level - before[q])
         bits.put_code(mut out, codes[size], low)
-        let (old, _) = magnitude(level - (if from % PAPER == 0 { 0 } else { level_at(art, i - 3) }))
+        let (old, _) = magnitude(level - (if after_still { level_at(art, i - 3) } else { 0 }))
         art.copy_bits(mut bits, mut out, start_at(art, i) + (codes[old] & 31).to_u64(), start_at(art, i + 1))
         before[q] = level_at(art, to * 3 - 3 + q)
     }
@@ -246,14 +252,15 @@ priv fn Art.copy_bits(art: Art, mut bits: Bits, mut out: [u8], from: u64, to: u6
 /// How much a slope of 1 from one side of a block to the other adds to its second coefficient.
 priv const SLOPE: f32 = -2.2777
 
-/// Writes a block of the panel that has nothing but the mesh and grain. `b` counts them, and `corners` is where the mesh has the
-/// block's top left.
+/// Writes a smooth block without text. `b` counts them, and `corners` is where the mesh has the block's top left.
 @overflow(wrap)
-priv fn Art.put_grain(art: Art, mut bits: Bits, mut out: [u8], b: u64, mesh: [f32], corners: u64, mut block: [i32; 64], mut before: [i32; 3]) {
+priv fn Art.put_smooth(art: Art, mut bits: Bits, mut out: [u8], b: u64, field: Field, corners: u64, mut block: [i32; 64], mut before: [i32; 3]) {
+    let mesh: [f32] = field.values
+    let below = corners + field.wide * 4
     let top = std.simd.f32x4.load_slice(mesh, corners)
     let top_right = std.simd.f32x4.load_slice(mesh, corners + 4)
-    let low = std.simd.f32x4.load_slice(mesh, corners + (PANEL + 1) * 4)
-    let low_right = std.simd.f32x4.load_slice(mesh, corners + (PANEL + 1) * 4 + 4)
+    let low = std.simd.f32x4.load_slice(mesh, below)
+    let low_right = std.simd.f32x4.load_slice(mesh, below + 4)
     let mean = ((top + top_right + low + low_right) * std.simd.f32x4.splat(0.25)).to_array()
     let show = std.f32.from_bits(std.bytes.load_u32_le(art.bytes, art.means + b * 8 + 4))
     let slope = std.simd.f32x4.splat(0.5f32 * SLOPE * show)
@@ -298,13 +305,14 @@ priv const ROUNDER: f32 = 12582912.0
 @overflow(wrap)
 priv fn round_even(x: f32) -> i32 { std.f32.to_bits(x + ROUNDER).to_i32() - std.f32.to_bits(ROUNDER).to_i32() }
 
-/// A component of a panel block, as pixels.
+/// A component of a block over the mesh, as pixels.
 @inline
 @overflow(wrap)
-priv fn Art.panel_pixels(art: Art, mut pixels: [f32; 64], block: u64, q: u64, mesh: [f32], corner: u64) {
+priv fn Art.mesh_pixels(art: Art, mut pixels: [f32; 64], block: u64, q: u64, field: Field, corner: u64) {
+    let mesh: [f32] = field.values
     let add = art.bytes[art.add + block * 64..art.add + block * 64 + 64]
     let show = art.bytes[art.show + block * 64..art.show + block * 64 + 64]
-    let low = corner + (PANEL + 1) * 4
+    let low = corner + field.wide * 4
     for y in 0..8 {
         let t = (y.to_f32() + 0.5f32) / 8.0f32
         let left = mesh[corner] + (mesh[low] - mesh[corner]) * t
@@ -320,8 +328,8 @@ priv fn Art.panel_pixels(art: Art, mut pixels: [f32; 64], block: u64, q: u64, me
 /// Puts the text in a block over a component of its pixels.
 priv fn Ink.blend(ink: Ink, mut pixels: [f32; 64], block: u64, q: u64) {
     for c in 0..ink.colors.len() {
-        if ink.marks[block].to_u64() & (1 << c) == 0 { continue }
-        let from = ink.places[c * WIDE * TALL + block].to_u64() * 64
+        if ink.marks[block] & (1u32 << c.to_u32()) == 0 { continue }
+        let from = ink.places[c * ink.wide * ink.tall + block].to_u64() * 64
         let cell = ink.cells[from..from + 64]
         let color = if q == 0 { ink.colors[c][0] - 128.0f32 } else { ink.colors[c][q] }
         for i in 0..64 { pixels[i] += (color - pixels[i]) * (cell[i].to_f32() / 255.0f32) }

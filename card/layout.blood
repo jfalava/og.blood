@@ -2,77 +2,91 @@ namespace og.card
 
 /// What a card says. Empty texts aren't drawn.
 pub struct Card {
-    /// What the mesh depends on: the page's address without its protocol.
+    /// What the mesh depends on.
     pub seed: str
-    pub place: str
-    pub title: str
-    pub description: str
-    pub name: str
-    pub byline: str
+    /// In the order of the template.
+    pub texts: Vec<str>
 }
 
-/// The card from its texts one after another in UTF-8, in the order above. `ends` has where each ends.
+/// The card from its seed and its texts one after another in UTF-8. `ends` has where each ends.
 pub fn Card.from_fields(bytes: [u8], ends: [u32]) -> Card {
-    Card { seed: field(bytes, ends, 0), place: field(bytes, ends, 1), title: field(bytes, ends, 2), description: field(bytes, ends, 3), name: field(bytes, ends, 4), byline: field(bytes, ends, 5) }
+    let texts: Vec<str> = []
+    for i in 1..ends.len() { texts.push(field(bytes, ends, i)) }
+    Card { seed: field(bytes, ends, 0), texts: move texts }
 }
 
 priv fn field(bytes: [u8], ends: [u32], i: u64) -> str {
     std.text.from_utf8_lossy(bytes[(if i == 0 { 0 } else { ends[i - 1].to_u64() })..ends[i].to_u64()])
 }
 
-/// Where the glyphs of each text go.
-pub struct Layout {
-    pub place: Vec<og.Placed> = []
-    pub title: Vec<og.Placed> = []
-    pub description: Vec<og.Placed> = []
-    pub name: Vec<og.Placed> = []
-    pub byline: Vec<og.Placed> = []
+/// Where a text ended up, for those that go next to it. An empty one has no size, and nothing keeps a distance from it.
+@derive(Copy)
+priv struct Taken {
+    left: f64
+    right: f64
+    top: f64
+    bottom: f64
+    empty: bool
 }
 
-priv const ONE_LINE: u64 = 1
 priv const ANY_LINES: u64 = 0xffff_ffff
 
-/// Where every glyph of the card goes.
-pub fn Card.layout(card: Card, theme: Theme) -> Layout {
-    let out = Layout {}
-    let place = og.Text.new(theme.regular, og.collapse_spaces(og.uppercase(card.place), false), theme.place.style.spacing != 0.0)
-    place.place(theme.regular, theme.place.style, theme.left, theme.top, theme.width, ONE_LINE, mut out.place)
+/// Where the glyphs of each text of the card go.
+pub fn Template.layout(template: Template, card: Card) -> Vec<Vec<og.Placed>> {
+    let out: Vec<Vec<og.Placed>> = []
+    let taken: Vec<Taken> = []
+    for i in 0..template.texts.len() {
+        let spot: Spot = template.texts[i]
+        let font: og.Font = template.fonts[spot.font]
+        let placed: Vec<og.Placed> = []
+        let words = if i < card.texts.len() { og.collapse_spaces(og.without_emoji(card.texts[i], font)) } else { "" }
+        let left = side(spot.left, taken, { t => if t.empty { t.left } else { t.right + spot.left.at } })
+        let top = side(spot.top, taken, { t => if t.empty { t.top } else { t.bottom + spot.top.at } })
+        let bottom = side(spot.bottom, taken, { t => if t.empty { t.bottom } else { t.top - spot.bottom.at } })
+        if spot.bottom.kind is .Free { bottom = top }
+        if spot.top.kind is .Free { top = bottom }
+        if words.len() == 0 {
+            taken.push(Taken { left, right: left, top, bottom, empty: true })
+            out.push(move placed)
+            continue
+        }
 
-    let bottom = theme.bottom
-    if card.description.len() > 0 {
-        let text = og.Text.new(theme.regular, og.collapse_spaces(og.without_emoji(card.description, theme.regular), false), theme.description.style.spacing != 0.0)
-        let lines = std.num.min(text.count_lines(theme.regular, theme.description.style, theme.width), theme.description_lines)
-        let top = bottom - lines.to_f64() * og.line_height(theme.regular, theme.description.style)
-        text.place(theme.regular, theme.description.style, theme.left, top, theme.width, theme.description_lines, mut out.description)
-        bottom = top - theme.gap
+        let text = og.Text.new(font, words, spot.spacing != 0.0)
+        let width = if !spot.wraps { std.f64.INFINITY } else if spot.width > 0.0 { spot.width } else { template.art.width.to_f64() - left }
+        let style = at_size(spot, pick_size(spot, text, font, width))
+        let (count, widest) = text.measure(font, style, width)
+        if !spot.wraps { width = widest }
+        let height = std.num.min(count, spot.lines).to_f64() * og.line_height(font, style)
+        if spot.top.kind is .Free { top = bottom - height }
+        else if !(spot.bottom.kind is .Free) { top = og.round_layout(top + (bottom - top - height) * spot.down) }
+        text.place(font, style, left, top, width, spot.across, if spot.wraps { spot.lines } else { ANY_LINES }, mut placed)
+        let start = left + (width - widest) * spot.across
+        taken.push(Taken { left: start, right: start + widest, top, bottom: top + height, empty: false })
+        out.push(move placed)
     }
-
-    // A line may end at a hyphen, which would split names such as mangadex-to-anilist.
-    let words = og.collapse_spaces(og.without_emoji(card.title, theme.semibold), true).replace("-", "\u{2011}")
-    let title = og.Text.new(theme.semibold, og.uppercase(words), theme.title.style.spacing != 0.0)
-    let style = theme.title_style(theme.title_size(title))
-    let lines = std.num.min(title.count_lines(theme.semibold, style, theme.width), theme.title_lines)
-    let height = lines.to_f64() * og.line_height(theme.semibold, style)
-    let above = theme.top + og.line_height(theme.regular, theme.place.style) + theme.gap
-    title.place(theme.semibold, style, theme.left, og.round_layout(above + (bottom - above - height) / 2.0), theme.width, theme.title_lines, mut out.title)
-
-    let name = og.Text.new(theme.semibold, og.collapse_spaces(card.name, false), theme.name.style.spacing != 0.0)
-    let byline = og.Text.new(theme.regular, og.collapse_spaces(card.byline, false), theme.byline.style.spacing != 0.0)
-    let name_width = name.width(theme.semibold, theme.name.style)
-    name.place(theme.semibold, theme.name.style, theme.panel_left, theme.panel_bottom - og.line_height(theme.semibold, theme.name.style), name_width, ANY_LINES, mut out.name)
-    let room = og.WIDTH.to_f64() - theme.panel_left
-    byline.place(theme.regular, theme.byline.style, theme.panel_left + name_width + theme.panel_gap, theme.panel_bottom - og.line_height(theme.regular, theme.byline.style), room, ANY_LINES, mut out.byline)
     out
 }
 
-priv fn Theme.title_style(theme: Theme, size: f64) -> og.Style { og.Style { size, spacing: theme.title.style.spacing, leading: theme.title.style.leading } }
+/// Where a side is, which `next` works out from the text it goes next to.
+priv fn side(side: Side, taken: [Taken], next: Taken -> f64) -> f64 {
+    match side.kind {
+        .Free => 0.0
+        .Fixed => side.at
+        .Next => next(taken[side.other])
+    }
+}
+
+priv fn at_size(spot: Spot, size: f64) -> og.Style {
+    og.Style { size, spacing: spot.spacing, leading: spot.leading }
+}
 
 /// The first size at which every word fits on a line and all of them on as many lines as there are, or the last one.
-priv fn Theme.title_size(theme: Theme, title: og.Text) -> f64 {
-    // A line has to have room for a space after its last word.
-    let widest = title.widest_word(theme.semibold, theme.title_style(100.0)) / 100.0
-    for size in theme.title_sizes {
-        if widest * size <= theme.width - 32.0 && title.count_lines(theme.semibold, theme.title_style(size), theme.width) <= theme.title_lines { return size }
+priv fn pick_size(spot: Spot, text: og.Text, font: og.Font, width: f64) -> f64 {
+    let last = spot.sizes[spot.sizes.len() - 1]
+    if spot.sizes.len() == 1 { return last }
+    let widest = text.widest_word(font, at_size(spot, 100.0)) / 100.0
+    for size in spot.sizes {
+        if widest * size <= width - spot.slack && text.measure(font, at_size(spot, size), width).0 <= spot.lines { return size }
     }
-    theme.title_sizes[theme.title_sizes.len() - 1]
+    last
 }

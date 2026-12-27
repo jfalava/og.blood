@@ -1,18 +1,18 @@
 namespace og.wasm
 
-/// Loads a theme. Returns a handle for `og_draw`, or 0 if it isn't one.
+/// Loads a template. Returns a handle for `og_draw`, or 0 if it isn't one.
 @export("og_open")
 pub fn c_open(file: [u8]) -> u64 {
-    let theme = try { og.card.Theme.parse(file)? } catch { og.Error.Malformed => return 0 }
-    std.hot.box_new<og.card.Theme>(move theme)
+    let template = try { og.card.Template.parse(file)? } catch { og.Error.Malformed => return 0 }
+    std.hot.box_new<og.card.Template>(move template)
 }
 
-/// Draws a card from its texts one after another, each ending where `ends` says. Returns the length of the JPEG file, which is
+/// Draws a card from its seed and texts one after another, each ending where `ends` says. Returns the length of the JPEG file, which is
 /// only in `out` if it fits.
 @export("og_draw")
-pub fn c_draw(theme: u64, fields: [u8], ends: [u32], mut out: [u8]) -> u32 {
+pub fn c_draw(template: u64, fields: [u8], ends: [u32], mut out: [u8]) -> u32 {
     let card = og.card.Card.from_fields(fields, ends)
-    let file = std.hot.with_box<og.card.Theme, Vec<u8>>(theme, { t => t.draw(card) })
+    let file = std.hot.with_box<og.card.Template, Vec<u8>>(template, { t => t.draw(card) })
     if file.len() <= out.len() { let _ = std.slice.copy_from<u8>(mut out[0..file.len()], file) }
     file.len().to_u32()
 }

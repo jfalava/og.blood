@@ -4,4 +4,4 @@ import { load } from "./draw.mjs";
 
 const module = new WebAssembly.Module(readFileSync(new URL("./og.wasm", import.meta.url)));
 
-export const loadTheme = (theme) => load(module, theme);
+export const loadTemplate = (template) => load(module, template);

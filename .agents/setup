@@ -40,6 +40,6 @@ if ! [ node_modules/.package-lock.json -nt package-lock.json ]; then
   npm ci --no-audit --no-fund --loglevel error
 fi
 
-step "WebAssembly modules and the theme for the checks"
+step "WebAssembly modules and the templates for the checks"
 npm run -s build
 step "Done"

@@ -19,8 +19,16 @@ pub struct Font {
     priv advances: u64
     /// The table that tells marks from other glyphs, or 0.
     priv classes: u64
-    priv substitutions: Rules
-    priv positions: Rules
+    /// Tables for rules that only see some marks: a class for each mark, and sets of them, or 0.
+    priv mark_classes: u64
+    priv mark_sets: u64
+    /// For each of `SCRIPTS`.
+    priv substitutions: Vec<Rules>
+    priv positions: Vec<Rules>
+    /// Kerning for fonts without GPOS, or 0.
+    priv kern: u64
+    /// Where characters after U+FFFF are listed, or 0.
+    priv high: u64
     /// Units per em, and how far lines reach above and below the baseline in them.
     pub units: f64
     pub ascent: f64
@@ -67,7 +75,9 @@ pub fn Font.parse(move bytes: Vec<u8>) -> Font fails { Error } {
     if bytes.len() < 12 || u32_at(bytes, 0) != 0x0001_0000 || bytes.len() < 12 + u16_at(bytes, 4) * 16 { fail Error.Malformed }
     let head = find_table(bytes, b"head")?
     let hhea = find_table(bytes, b"hhea")?
-    let glyphs = character_map(bytes, find_table(bytes, b"cmap")?)?
+    let cmap = find_table(bytes, b"cmap")?
+    let glyphs = character_map(bytes, cmap)?
+    let kern = find_table(bytes, b"kern") ?? 0
     let gdef = find_table(bytes, b"GDEF") ?? 0
     let font = Font {
         glyphs
@@ -77,8 +87,12 @@ pub fn Font.parse(move bytes: Vec<u8>) -> Font fails { Error } {
         hmtx: find_table(bytes, b"hmtx")?
         advances: u16_at(bytes, hhea + 34)
         classes: if gdef > 0 && u16_at(bytes, gdef + 4) > 0 { gdef + u16_at(bytes, gdef + 4) } else { 0 }
-        substitutions: rules(bytes, find_table(bytes, b"GSUB") ?? 0)
-        positions: rules(bytes, find_table(bytes, b"GPOS") ?? 0)
+        mark_classes: if gdef > 0 && u16_at(bytes, gdef + 10) > 0 { gdef + u16_at(bytes, gdef + 10) } else { 0 }
+        mark_sets: if gdef > 0 && u16_at(bytes, gdef + 2) >= 2 && u16_at(bytes, gdef + 12) > 0 { gdef + u16_at(bytes, gdef + 12) } else { 0 }
+        substitutions: all_rules(bytes, find_table(bytes, b"GSUB") ?? 0, false)
+        positions: all_rules(bytes, find_table(bytes, b"GPOS") ?? 0, true)
+        kern: if kern > 0 && u16_at(bytes, kern) == 0 { kern } else { 0 }
+        high: high_characters(bytes, cmap)
         units: u16_at(bytes, head + 18).to_f64()
         ascent: i16_at(bytes, hhea + 4).to_f64()
         descent: -i16_at(bytes, hhea + 6).to_f64()
@@ -112,9 +126,38 @@ priv fn character_map(bytes: [u8], cmap: u64) -> Vec<u16> fails { Error } {
     glyphs
 }
 
+/// Where a `cmap` table has ranges of all characters, which is format 12, or 0.
+priv fn high_characters(bytes: [u8], cmap: u64) -> u64 {
+    for i in 0..u16_at(bytes, cmap + 2) {
+        let at = cmap + u32_at(bytes, cmap + 4 + i * 8 + 4)
+        if u16_at(bytes, at) == 12 { return at }
+    }
+    0
+}
+
+priv fn all_rules(bytes: [u8], table: u64, moves: bool) -> Vec<Rules> {
+    let out: Vec<Rules> = []
+    for script in SCRIPTS { out.push(rules(bytes, table, moves, script)) }
+    out
+}
+
 /// The glyph of a character, or 0 if the font has none.
 @inline
-pub fn Font.glyph(font: Font, code: u32) -> u32 { if code < 65536 { font.glyphs[code].to_u32() } else { 0 } }
+pub fn Font.glyph(font: Font, code: u32) -> u32 { if code < 65536 { font.glyphs[code].to_u32() } else { font.high_glyph(code) } }
+
+priv fn Font.high_glyph(font: Font, code: u32) -> u32 {
+    if font.high == 0 { return 0 }
+    let low: u64 = 0
+    let high = u32_at(font.bytes, font.high + 12)
+    while low < high {
+        let mid = (low + high) / 2
+        let range = font.high + 16 + mid * 12
+        let first = u32_at(font.bytes, range)
+        if code.to_u64() < first { high = mid } else if code.to_u64() > u32_at(font.bytes, range + 4) { low = mid + 1 }
+        else { return (u32_at(font.bytes, range + 8) + code.to_u64() - first).to_u32() }
+    }
+    0
+}
 
 @inline
 priv fn advance_of(font: Font, glyph: u32) -> i32 {

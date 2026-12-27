@@ -1,6 +1,5 @@
 // The outlines of a card's texts as og.blood places them, from the module in out/check.wasm.
 import { readFileSync } from "node:fs";
-import { texts } from "./cards.mjs";
 
 const { exports: wasm } = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(new URL("../out/check.wasm", import.meta.url))), {});
 wasm.__wasm_call_ctors?.();
@@ -9,22 +8,24 @@ const put = (bytes) => {
   new Uint8Array(wasm.memory.buffer).set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), at);
   return at;
 };
-const file = readFileSync(new URL("../out/theme.bin", import.meta.url));
-const theme = put(file);
 const room = 1 << 20;
 const out = wasm.blood_alloc(room * 4, 16) >>> 0;
 
-/** For place, title, description, name and byline: a list of `[0, x, y]` for a move, `[1, x, y]` for a line and `[2, cx, cy, x, y]` for a curve. */
-export const outlines = (site, card) => {
-  const parts = Object.values(texts(site, card)).map((text) => new TextEncoder().encode(text));
-  let end = 0;
-  const ends = new Uint32Array(parts.map((text) => (end += text.length)));
-  const bytes = put(Buffer.concat(parts));
-  const n = wasm.check_layout(theme, file.length, bytes, end, put(ends), ends.length, out, room);
-  const values = new Float32Array(wasm.memory.buffer, out, n);
-  const found = [];
-  for (let at = 0; at < n; at += values[at] + 1) found.push(segments(values.slice(at + 1, at + 1 + values[at])));
-  return found;
+/** A function for the template in out/`name`.bin. By the name of each text: a list of `[0, x, y]` for a move, `[1, x, y]` for a line and `[2, cx, cy, x, y]` for a curve. */
+export const outliner = (name) => {
+  const file = readFileSync(new URL(`../out/${name}.bin`, import.meta.url));
+  const names = JSON.parse(file.toString("utf8", file.readUInt32LE(32), file.readUInt32LE(32) + file.readUInt32LE(36)));
+  const template = put(file);
+  return (card) => {
+    const parts = ["", ...names.map((name) => card[name] ?? "")].map((text) => new TextEncoder().encode(text));
+    let end = 0;
+    const ends = new Uint32Array(parts.map((text) => (end += text.length)));
+    const n = wasm.check_layout(template, file.length, put(Buffer.concat(parts)), end, put(ends), ends.length, out, room);
+    const values = new Float32Array(wasm.memory.buffer, out, n);
+    const found = [];
+    for (let at = 0; at < n; at += values[at] + 1) found.push(segments(values.slice(at + 1, at + 1 + values[at])));
+    return Object.fromEntries(names.map((name, i) => [name, found[i]]));
+  };
 };
 const segments = (values) => {
   const list = [];

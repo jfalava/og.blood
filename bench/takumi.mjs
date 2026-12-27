@@ -1,22 +1,23 @@
-// The second card of the checks in Takumi. `art.png` is ui-og's finished art, so that Takumi has to draw as little as og.blood.
+// The first card of the checks in Takumi, on finished art.
 import init, { Renderer } from "@takumi-rs/wasm";
 import wasm from "@takumi-rs/wasm/takumi_wasm_bg.wasm";
-import regular from "../out/bench-regular.bin";
-import semibold from "../out/bench-semibold.bin";
+import text400 from "../out/bench-text.bin";
+import bold from "../out/bench-bold.bin";
+import serif from "../out/bench-serif.bin";
 import art from "../out/bench-art.bin";
 
 const box = (style, children) => ({ type: "container", style, children });
 const text = (value, style) => ({ type: "text", text: value, style });
-const card = box({ width: 1200, height: 630, display: "flex", position: "relative", fontFamily: "IBM Plex Sans" }, [
+const card = box({ width: 1200, height: 630, display: "flex", position: "relative" }, [
   { type: "image", src: "art", width: 1200, height: 630, style: { position: "absolute", left: 0, top: 0 } },
-  box({ position: "absolute", left: 72, top: 64, bottom: 60, width: 620, display: "flex", flexDirection: "column", gap: 28 }, [
-    text("JFA.DEV/DOCS / CLI", { fontSize: 20, letterSpacing: "0.04em", lineHeight: 1.2, color: "#894019" }),
-    box({ display: "flex", flexGrow: 1, alignItems: "center" }, [text("MANGADEX‑TO‑ANILIST", { fontSize: 48, fontWeight: 600, letterSpacing: "-0.05em", lineHeight: 0.95, color: "#382132" })]),
-    text("Sync your MangaDex follows to AniList from the command line, with a dry run first and a report of what changed at the end.", { fontSize: 28, lineHeight: 1.35, color: "#894019", lineClamp: 2 }),
+  box({ position: "absolute", left: 72, top: 60, bottom: 94, width: 600, display: "flex", flexDirection: "column" }, [
+    text("Field notes", { fontFamily: "bold", fontSize: 20, letterSpacing: "0.08em", lineHeight: 1.3, color: "#c2412d" }),
+    box({ display: "flex", flexGrow: 1, alignItems: "center", marginTop: 20, marginBottom: 24 }, [text("What the tide left behind", { fontFamily: "serif", fontSize: 104, letterSpacing: "-0.02em", lineHeight: 1.05, color: "#12262b" })]),
+    text("Three winters on a beach that moves a little further inland every year, and the people who count it.", { fontFamily: "text", fontSize: 26, lineHeight: 1.4, color: "#3d5357", lineClamp: 2 }),
   ]),
-  box({ position: "absolute", left: 808, bottom: 56, display: "flex", fontSize: 30, letterSpacing: "-0.02em" }, [
-    text("JFA.dev", { fontWeight: 600, color: "#f7d695" }),
-    text("by JFA", { color: "#f7d695", opacity: 0.8, marginLeft: 8 }),
+  box({ position: "absolute", left: 840, bottom: 60, display: "flex", fontSize: 28, gap: 10 }, [
+    text("Ana Ruiz", { fontFamily: "bold", color: "#ffffff" }),
+    text("Editor", { fontFamily: "text", color: "#ffffff", opacity: 0.75 }),
   ]),
 ]);
 
@@ -26,8 +27,7 @@ export default {
     if (!renderer) {
       await init({ module_or_path: wasm });
       renderer = new Renderer();
-      await renderer.registerFont({ name: "IBM Plex Sans", data: new Uint8Array(regular), weight: 400, style: "normal" });
-      await renderer.registerFont({ name: "IBM Plex Sans", data: new Uint8Array(semibold), weight: 600, style: "normal" });
+      for (const [name, data] of Object.entries({ text: text400, bold, serif })) await renderer.registerFont({ name, data: new Uint8Array(data), weight: 400, style: "normal" });
     }
     let file;
     for (let i = 0; i < Number(new URL(request.url).searchParams.get("n")); i++) {

@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The same as in Amp orbs, so versions are only in one place. It builds the modules and bakes the checks' theme too.
+      # The same as in Amp orbs, so versions are only in one place. It builds the modules and bakes the checks' templates too.
       - run: .agents/setup
       - run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: blood check

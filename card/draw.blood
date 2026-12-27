@@ -1,34 +1,28 @@
 namespace og.card
 
 /// Draws a card as a JPEG file.
-pub fn Theme.draw(theme: Theme, card: Card) -> Vec<u8> {
-    let layout = card.layout(theme)
-    let ink = og.Ink.new()
-    // Texts of one color next to each other share it, which saves time.
-    draw_text(mut ink, theme.regular, theme.place, layout.place)
-    draw_text(mut ink, theme.regular, theme.description, layout.description)
-    draw_text(mut ink, theme.semibold, theme.title, layout.title)
-    draw_text(mut ink, theme.semibold, theme.name, layout.name)
-    draw_text(mut ink, theme.regular, theme.byline, layout.byline)
-    theme.art.draw(og.blur_blobs(theme.light, blobs(theme.mesh, card.seed), theme.mesh.background), ink)
-}
-
-priv fn draw_text(mut ink: og.Ink, font: og.Font, look: Look, placed: [og.Placed]) {
-    ink.add_color(look.color)
-    ink.draw(font, placed, look.opacity)
+pub fn Template.draw(template: Template, card: Card) -> Vec<u8> {
+    let layout = template.layout(card)
+    let ink = og.Ink.new(template.art.wide, template.art.tall)
+    for i in 0..layout.len() {
+        if layout[i].len() == 0 { continue }
+        let spot: Spot = template.texts[i]
+        ink.add_color(spot.color)
+        ink.draw(template.fonts[spot.font], layout[i], spot.opacity)
+    }
+    template.art.draw(og.blur_blobs(template.light, template.mesh, blobs(template.circles, card.seed)), ink)
 }
 
 /// The circles behind the blur. The same seed always gives the same ones.
-priv fn blobs(mesh: Mesh, seed: str) -> Vec<og.Blob> {
+priv fn blobs(circles: Circles, seed: str) -> Vec<og.Blob> {
     let random = Random.new(seed)
-    let (wide, tall) = ((og.PANEL * 8).to_f64(), og.HEIGHT.to_f64())
     let out: Vec<og.Blob> = []
-    for _ in 0..mesh.circles {
-        let color = mesh.colors[(random.next() * mesh.colors.len().to_f64()).to_u64()]
-        let x = round(random.next() * wide)
-        let y = round(random.next() * tall)
-        let radius = round((mesh.radius.0 + random.next() * mesh.radius.1) * tall)
-        let opacity = round((mesh.opacity.0 + random.next() * mesh.opacity.1) * 100.0) / 100.0
+    for _ in 0..circles.count {
+        let color = circles.colors[(random.next() * circles.colors.len().to_f64()).to_u64()]
+        let x = round(random.next() * circles.width)
+        let y = round(random.next() * circles.height)
+        let radius = round(circles.radius.0 + random.next() * circles.radius.1)
+        let opacity = round((circles.opacity.0 + random.next() * circles.opacity.1) * 100.0) / 100.0
         out.push(og.Blob { x: x.to_f32(), y: y.to_f32(), radius: radius.to_f32(), opacity: opacity.to_f32(), color })
     }
     out

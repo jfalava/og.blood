@@ -16,68 +16,110 @@ pub struct Glyph {
     priv mask: u32 = ALWAYS
     /// A character that is never shown, such as a soft hyphen.
     pub hidden: bool = false
-    priv mark: bool = false
+    /// What the font says it is: 1 for a letter, 2 for a ligature and 3 for a mark.
+    priv kind: u32 = 0
+    /// The ligature it is, or that it sits on, and how many parts that has or on which one it sits.
+    priv ligature: u32 = 0
+    priv parts: u32 = 0
+    priv part: u32 = 0
+    /// Which one it is of the glyphs that replaced a single one.
+    priv split: u32 = 0
+    /// How far back the glyph is that it sits on.
+    priv onto: u32 = 0
 }
 
 priv const ALWAYS: u32 = 1
 /// Ligatures that letter spacing turns off.
 priv const LIGATURES: u32 = 2
 
-/// A rule set of a font, for glyphs that have a feature in `mask`.
+/// Some rules of a font, for glyphs that have a feature in `mask`.
 @derive(Copy)
 priv struct Lookup {
     index: u64
     at: u64
     mask: u32
+    /// What its rules do, and how many tables of them it has. `far` is whether these are further away than others.
+    kind: u64
+    count: u64
+    far: bool
+    /// Which glyphs it passes over.
+    flags: u64
+    filter: u64
+    /// Whether it passes over joiners.
+    joins: bool
 }
 
-/// The features HarfBuzz turns on by itself, out of those that `substitute` and `position` know the rules of.
-priv const FEATURES: [([u8; 4], u32); 6] = [
-    (b"ccmp", ALWAYS), (b"locl", ALWAYS), (b"liga", LIGATURES), (b"clig", LIGATURES),
-    (b"kern", ALWAYS), (b"mark", ALWAYS),
+/// The features HarfBuzz turns on by itself, and whether they pass over joiners.
+priv const FEATURES: [([u8; 4], u32, bool); 14] = [
+    (b"ccmp", ALWAYS, true), (b"locl", ALWAYS, true), (b"rlig", ALWAYS, true), (b"calt", ALWAYS, true), (b"rclt", ALWAYS, true),
+    (b"liga", LIGATURES, true), (b"clig", LIGATURES, true), (b"kern", ALWAYS, true), (b"dist", ALWAYS, true), (b"curs", ALWAYS, true),
+    (b"mark", ALWAYS, false), (b"mkmk", ALWAYS, false), (b"abvm", ALWAYS, false), (b"blwm", ALWAYS, false),
 ]
 
-/// The lookups of a GSUB or GPOS table that Latin text uses.
+/// The lookups of a GSUB or GPOS table that one script uses.
 priv struct Rules {
-    /// Where the table has its list of all lookups.
+    /// Where the table has its list of all lookups, or 0 if the font has none.
     list: u64 = 0
+    /// Whether this is a GPOS table, which moves glyphs instead of replacing them.
+    moves: bool = false
     /// In the order they apply.
     used: Vec<Lookup> = []
+    /// Whether one of them is for kerning.
+    kerns: bool = false
 }
 
-priv fn lookup_at(b: [u8], list: u64, index: u64, mask: u32) -> Lookup {
-    Lookup { index, at: list + u16_at(b, list + 2 + index * 2), mask }
+priv fn lookup_at(b: [u8], list: u64, moves: bool, index: u64, mask: u32, joins: bool) -> Lookup {
+    let at = list + u16_at(b, list + 2 + index * 2)
+    let count = u16_at(b, at + 4)
+    let flags = u16_at(b, at + 2)
+    let kind = u16_at(b, at)
+    // An extension only says where the real rule is.
+    let far = kind == (if moves { 9 } else { 7 })
+    Lookup {
+        index, at, mask, count, flags, far, joins
+        kind: if far && count > 0 { u16_at(b, at + u16_at(b, at + 6) + 2) } else { kind }
+        filter: if flags & 16 != 0 { u16_at(b, at + 6 + count * 2) } else { 0 }
+    }
 }
 
-/// `table` is 0 if the font has none.
-priv fn rules(b: [u8], table: u64) -> Rules {
+/// `table` is 0 if the font has none. A script that it doesn't know gets the rules for all others.
+priv fn rules(b: [u8], table: u64, moves: bool, script_tag: [u8; 4]) -> Rules {
     if table == 0 { return Rules {} }
-    let out: Vec<Lookup> = []
     let scripts = table + u16_at(b, table + 4)
     let features = table + u16_at(b, table + 6)
     let list = table + u16_at(b, table + 8)
     let script: u64 = 0
-    for i in 0..u16_at(b, scripts) {
-        let record = scripts + 2 + i * 6
-        let tag = b[record..record + 4]
-        if tag.eq(b"latn") || (tag.eq(b"DFLT") && script == 0) { script = scripts + u16_at(b, record + 4) }
-    }
-    if script == 0 || u16_at(b, script) == 0 { return Rules {} }
-    let language = script + u16_at(b, script)
-    for i in 0..u16_at(b, language + 4) {
-        let record = features + 2 + u16_at(b, language + 6 + i * 2) * 6
-        for (tag, mask) in FEATURES {
-            if !b[record..record + 4].eq(tag) { continue }
-            let feature = features + u16_at(b, record + 4)
-            for k in 0..u16_at(b, feature + 2) {
-                let index = u16_at(b, feature + 4 + k * 2)
-                if out.find_index({ l => l.index == index }) is .Some(have) { out[have].mask |= mask }
-                else { out.push(lookup_at(b, list, index, mask)) }
-            }
+    for tag in [script_tag, b"DFLT", b"dflt", b"latn"] {
+        for i in 0..u16_at(b, scripts) {
+            let record = scripts + 2 + i * 6
+            if script == 0 && b[record..record + 4].eq(tag) { script = scripts + u16_at(b, record + 4) }
         }
     }
-    out.sort_by { a, c => a.index.cmp(c.index) }
-    Rules { list, used: move out }
+    if script == 0 || u16_at(b, script) == 0 { return Rules {} }
+    let out = Rules { list, moves }
+    let language = script + u16_at(b, script)
+    let needed = u16_at(b, language + 2)
+    if needed != 0xffff { add_feature(b, mut out, features, needed, ALWAYS, true) }
+    for i in 0..u16_at(b, language + 4) {
+        let index = u16_at(b, language + 6 + i * 2)
+        let record = features + 2 + index * 6
+        for (tag, mask, joins) in FEATURES {
+            if !b[record..record + 4].eq(tag) { continue }
+            add_feature(b, mut out, features, index, mask, joins)
+            if tag.eq(b"kern") { out.kerns = true }
+        }
+    }
+    out.used.sort_by { a, c => a.index.cmp(c.index) }
+    out
+}
+
+priv fn add_feature(b: [u8], mut out: Rules, features: u64, feature: u64, mask: u32, joins: bool) {
+    let at = features + u16_at(b, features + 6 + feature * 6)
+    for k in 0..u16_at(b, at + 2) {
+        let index = u16_at(b, at + 4 + k * 2)
+        if out.used.find_index({ l => l.index == index }) is .Some(have) { out.used[have].mask |= mask }
+        else { out.used.push(lookup_at(b, out.list, out.moves, index, mask, joins)) }
+    }
 }
 
 /// Where a glyph is in a coverage table.
@@ -116,37 +158,50 @@ priv fn class_of(b: [u8], at: u64, glyph: u32) -> u64 {
     0
 }
 
+/// The rules for each script that this can shape, and those for all others.
+priv const SCRIPTS: [[u8; 4]; 4] = [b"latn", b"grek", b"cyrl", b"DFLT"]
+
+/// Which of `SCRIPTS` a text is in, by its first letter.
+priv fn script_of(codes: [u32]) -> u64 {
+    for c in codes {
+        if c < 0x41 || (c > 0x5a && c < 0x61) || (c > 0x7a && c < 0xaa) { continue }
+        if c < 0x2b9 || (c >= 0x2e0 && c <= 0x2e4) { if is_letter(c) { return 0 } else { continue } }
+        if (c >= 0x370 && c < 0x400) || (c >= 0x1f00 && c < 0x2000) { if c != 0x37e && c != 0x385 && c != 0x387 { return 1 } else { continue } }
+        if (c >= 0x400 && c < 0x530) || (c >= 0x1c80 && c < 0x1c90) || (c >= 0x2de0 && c < 0x2e00) || (c >= 0xa640 && c < 0xa6a0) { if c != 0x485 && c != 0x486 { return 2 } else { continue } }
+        if (c >= 0x1d00 && c < 0x1dc0) || (c >= 0x1e00 && c < 0x1f00) || (c >= 0x2c60 && c < 0x2c80) || (c >= 0xa722 && c < 0xa800) || (c >= 0xab30 && c < 0xab70) || (c >= 0xfb00 && c < 0xfb07) { return 0 }
+        if c == 0x2071 || c == 0x207f || (c >= 0x2090 && c < 0x209d) || c == 0x212a || c == 0x212b || c == 0x2132 || c == 0x214e || (c >= 0x2160 && c < 0x2189) { return 0 }
+        if c == 0x2126 { return 1 }
+        if (c >= 0x530 && c < 0x1c80) || (c >= 0x2e80 && c < 0x3000) || (c >= 0x3041 && c < 0xa640) || (c >= 0xac00 && c < 0xd800) || (c >= 0xf900 && c < 0xfb00) { return 3 }
+    }
+    3
+}
+
+/// Whether a character up to U+02B8 is a Latin letter.
+priv fn is_letter(c: u32) -> bool { c != 0xab && c != 0xac && c != 0xad && c != 0xae && c != 0xaf && !(c >= 0xb0 && c < 0xba) && !(c > 0xba && c < 0xc0) && c != 0xd7 && c != 0xf7 }
+
 /// Shapes `codes[from..to]`. `spaced` is whether there is letter spacing.
 pub fn Font.shape(font: Font, codes: [u32], from: u64, to: u64, spaced: bool) -> Vec<Glyph> {
     let b: [u8] = font.bytes
     let glyphs = font.compose(codes, from, to)
+    let script = script_of(codes[from..to])
     let global = if spaced { ALWAYS } else { ALWAYS | LIGATURES }
-    for i in 0..glyphs.len() { glyphs[i].mask = global }
-    for lookup in font.substitutions.used {
-        let i: u64 = 0
-        while i < glyphs.len() {
-            let done = if glyphs[i].mask & lookup.mask != 0 { substitute(b, font.substitutions.list, lookup, mut glyphs, i) } else { 0 }
-            i += if done > 0 { done } else { 1 }
-        }
-    }
     for i in 0..glyphs.len() {
-        glyphs[i].advance = advance_of(font, glyphs[i].id)
-        glyphs[i].mark = font.classes > 0 && class_of(b, font.classes, glyphs[i].id) == 3
+        glyphs[i].mask = global
+        glyphs[i].kind = if font.classes > 0 { class_of(b, font.classes, glyphs[i].id).to_u32() } else if is_mark(glyphs[i].code) && !glyphs[i].hidden { 3 } else { 1 }
     }
-    // How far back the letter is that a mark sits on.
-    let bases = Vec.filled<u32>(glyphs.len(), 0)
-    for lookup in font.positions.used {
-        let i: u64 = 0
-        while i < glyphs.len() { i = position(b, lookup, mut glyphs, i, mut bases) }
-    }
-    for i in 0..glyphs.len() { if glyphs[i].mark || glyphs[i].hidden { glyphs[i].advance = 0 } }
+    let substitutions: Rules = font.substitutions[script]
+    for lookup in substitutions.used { run(font, substitutions, lookup, mut glyphs) }
+    for i in 0..glyphs.len() { glyphs[i].advance = advance_of(font, glyphs[i].id) }
+    let positions: Rules = font.positions[script]
+    for lookup in positions.used { run(font, positions, lookup, mut glyphs) }
+    if font.kern > 0 && !positions.kerns { kern_pairs(font, mut glyphs) }
+    for i in 0..glyphs.len() { if glyphs[i].kind == 3 || glyphs[i].hidden { glyphs[i].advance = 0 } }
     for i in 0..glyphs.len() {
-        if bases[i] == 0 { continue }
-        let base = i - bases[i].to_u64()
+        if glyphs[i].onto == 0 { continue }
+        let base = i - glyphs[i].onto.to_u64()
         glyphs[i].dx += glyphs[base].dx
         glyphs[i].dy += glyphs[base].dy
-        // Nothing between the two has a width.
-        glyphs[i].dx -= glyphs[base].advance
+        for k in base..i { glyphs[i].dx -= glyphs[k].advance }
     }
     glyphs
 }
@@ -214,132 +269,325 @@ priv fn Font.add_parts(font: Font, code: u32, from: u32, whole: bool, mut out: V
     true
 }
 
-/// Applies a GSUB lookup at one glyph. `list` is where the table has all of them. Returns how many glyphs that took, or 0 if no rule matches.
-priv fn substitute(b: [u8], list: u64, lookup: Lookup, mut glyphs: Vec<Glyph>, i: u64) -> u64 {
-    let kind = u16_at(b, lookup.at)
-    for s in 0..u16_at(b, lookup.at + 4) {
-        let at = lookup.at + u16_at(b, lookup.at + 6 + s * 2)
-        let id = glyphs[i].id
-        if kind == 1 {
-            let .Some(n) = coverage(b, at + u16_at(b, at + 2), id) else { continue }
-            glyphs[i].id = if u16_at(b, at) == 1 { (id + u16_at(b, at + 4).to_u32()) & 0xffff } else { u16_at(b, at + 6 + n * 2).to_u32() }
-            return 1
-        }
-        if kind == 4 {
-            let .Some(n) = coverage(b, at + u16_at(b, at + 2), id) else { continue }
-            if ligate(b, at + u16_at(b, at + 6 + n * 2), lookup.mask, mut glyphs, i) { return 1 }
-        }
-        if kind == 6 && u16_at(b, at) == 3 {
-            let done = chain(b, list, at, lookup.mask, mut glyphs, i)
-            if done > 0 { return done }
-        }
+/// What a rule wants a glyph to be: `value` itself, of the class `value` in the table at `at`, or in the coverage at `at`.
+@derive(Copy)
+priv struct Want {
+    kind: Want.Kind
+    at: u64 = 0
+    value: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum Want.Kind { Any, Glyph, Class, Coverage }
+
+priv fn fits(b: [u8], want: Want, glyph: u32) -> bool {
+    match want.kind {
+        .Any => false
+        .Glyph => glyph.to_u64() == want.value
+        .Class => class_of(b, want.at, glyph) == want.value
+        .Coverage => coverage(b, want.at, glyph) is .Some(_)
     }
-    0
 }
 
-/// The next glyph that rules look at, or the end. A soft hyphen isn't one, for example, but what keeps letters apart is.
-priv fn next_shown(glyphs: [Glyph], i: u64) -> u64 {
-    let k = i + 1
-    while k < glyphs.len() && glyphs[k].hidden && glyphs[k].code != 0x200c { k += 1 }
-    k
+/// Whether a lookup doesn't see a glyph, by the kinds of glyphs its flags leave out.
+priv fn passes_over(font: Font, lookup: Lookup, g: Glyph) -> bool {
+    let flags = lookup.flags
+    if flags & 0xff1e == 0 || g.kind == 0 { return false }
+    if g.kind == 1 { return flags & 2 != 0 }
+    if g.kind == 2 { return flags & 4 != 0 }
+    if g.kind != 3 { return false }
+    if flags & 8 != 0 { return true }
+    if flags & 16 != 0 { return font.mark_sets == 0 || coverage(font.bytes, font.mark_sets + u32_at(font.bytes, font.mark_sets + 4 + lookup.filter * 4), g.id) is .None }
+    flags >> 8 != 0 && (font.mark_classes == 0 || class_of(font.bytes, font.mark_classes, g.id) != flags >> 8)
 }
 
-priv fn ligate(b: [u8], set: u64, mask: u32, mut glyphs: Vec<Glyph>, i: u64) -> bool {
+/// Whether rules may look past a hidden character. `around` is for the glyphs before and after those that a rule changes.
+priv fn may_skip(lookup: Lookup, moves: bool, g: Glyph, around: bool) -> bool {
+    if !g.hidden { return false }
+    if g.code == 0x200c { return moves || around }
+    if g.code == 0x200d { return around || lookup.joins }
+    moves || g.code != 0x34f
+}
+
+/// The next glyph after `i`, or before it, if it is what the rule wants, or `NOWHERE`.
+priv fn neighbor(font: Font, rules: Rules, lookup: Lookup, glyphs: [Glyph], i: u64, back: bool, around: bool, want: Want) -> u64 {
+    let k = i
+    loop {
+        if (if back { k == 0 } else { k + 1 >= glyphs.len() }) { return NOWHERE }
+        k = if back { k - 1 } else { k + 1 }
+        let g = glyphs[k]
+        if passes_over(font, lookup, g) { continue }
+        let skip = may_skip(lookup, rules.moves, g, around)
+        if want.kind is .Any { if skip { continue } else { return k } }
+        if (around || g.mask & lookup.mask != 0) && fits(font.bytes, want, g.id) { return k }
+        if !skip { return NOWHERE }
+    }
+}
+
+priv const NOWHERE: u64 = 0xffff_ffff
+/// Rules can lead to others, but not forever.
+priv const DEEPEST: u64 = 8
+
+/// Applies a lookup at one glyph. Returns the glyph to go on with, or `NOWHERE` if no rule matches.
+priv fn apply(font: Font, rules: Rules, lookup: Lookup, mut glyphs: Vec<Glyph>, i: u64, depth: u64) -> u64 {
+    let b: [u8] = font.bytes
+    if depth > DEEPEST { return NOWHERE }
+    for s in 0..lookup.count {
+        let near = lookup.at + u16_at(b, lookup.at + 6 + s * 2)
+        let at = if lookup.far { near + u32_at(b, near + 4) } else { near }
+        let next = if rules.moves {
+            match lookup.kind {
+                1 => shift(b, at, mut glyphs, i)
+                2 => pair(font, rules, lookup, at, mut glyphs, i)
+                4 | 5 | 6 => attach(font, rules, lookup, at, mut glyphs, i)
+                7 | 8 => context(font, rules, lookup, at, mut glyphs, i, depth)
+                _ => NOWHERE
+            }
+        } else {
+            match lookup.kind {
+                1 | 3 => replace(font, lookup.kind, at, mut glyphs, i)
+                2 => split(font, at, mut glyphs, i)
+                4 => ligate(font, rules, lookup, at, mut glyphs, i)
+                5 | 6 => context(font, rules, lookup, at, mut glyphs, i, depth)
+                _ => NOWHERE
+            }
+        }
+        if next != NOWHERE { return next }
+    }
+    NOWHERE
+}
+
+/// Applies a lookup to the whole text.
+priv fn run(font: Font, rules: Rules, lookup: Lookup, mut glyphs: Vec<Glyph>) {
+    let i: u64 = 0
+    while i < glyphs.len() {
+        let next = if glyphs[i].mask & lookup.mask == 0 || passes_over(font, lookup, glyphs[i]) { NOWHERE } else { apply(font, rules, lookup, mut glyphs, i, 0) }
+        i = if next == NOWHERE { i + 1 } else { next }
+    }
+}
+
+/// Makes a glyph another one.
+priv fn Glyph.become(mut g: Glyph, font: Font, id: u32) {
+    g.id = id
+    g.hidden = false
+    if font.classes > 0 { g.kind = class_of(font.bytes, font.classes, id).to_u32() }
+}
+
+/// One glyph for another. Of alternates, the first.
+priv fn replace(font: Font, kind: u64, at: u64, mut glyphs: Vec<Glyph>, i: u64) -> u64 {
+    let b: [u8] = font.bytes
+    let id = glyphs[i].id
+    let .Some(n) = coverage(b, at + u16_at(b, at + 2), id) else { return NOWHERE }
+    let new = if kind == 3 {
+        let set = at + u16_at(b, at + 6 + n * 2)
+        if u16_at(b, set) == 0 { return NOWHERE }
+        u16_at(b, set + 2).to_u32()
+    } else if u16_at(b, at) == 1 { (id + u16_at(b, at + 4).to_u32()) & 0xffff } else { u16_at(b, at + 6 + n * 2).to_u32() }
+    glyphs[i].become(font, new)
+    i + 1
+}
+
+/// Several glyphs for one, or none.
+priv fn split(font: Font, at: u64, mut glyphs: Vec<Glyph>, i: u64) -> u64 {
+    let b: [u8] = font.bytes
+    let .Some(n) = coverage(b, at + u16_at(b, at + 2), glyphs[i].id) else { return NOWHERE }
+    let set = at + u16_at(b, at + 6 + n * 2)
+    let count = u16_at(b, set)
+    if count == 0 { let _ = try glyphs.remove(i); return i }
+    let whole = glyphs[i]
+    let out = glyphs[0..i].to_vec()
+    for k in 0..count {
+        let part = whole
+        part.become(font, u16_at(b, set + 2 + k * 2).to_u32())
+        if count > 1 { part.split = k.to_u32() }
+        out.push(part)
+    }
+    for k in i + 1..glyphs.len() { out.push(glyphs[k]) }
+    glyphs = move out
+    i + count
+}
+
+/// One glyph for several.
+priv fn ligate(font: Font, rules: Rules, lookup: Lookup, at: u64, mut glyphs: Vec<Glyph>, i: u64) -> u64 {
+    let b: [u8] = font.bytes
+    let .Some(n) = coverage(b, at + u16_at(b, at + 2), glyphs[i].id) else { return NOWHERE }
+    let set = at + u16_at(b, at + 6 + n * 2)
     for l in 0..u16_at(b, set) {
         let ligature = set + u16_at(b, set + 2 + l * 2)
-        let used: Vec<u64> = []
-        let at = i
-        let fits = for c in 1..u16_at(b, ligature + 2) {
-            at = next_shown(glyphs, at)
-            if at >= glyphs.len() || glyphs[at].mask & mask == 0 || glyphs[at].id.to_u64() != u16_at(b, ligature + 2 + c * 2) { break false }
-            used.push(at)
+        let used: Vec<u64> = [i]
+        let k = i
+        let whole = for c in 1..u16_at(b, ligature + 2) {
+            k = neighbor(font, rules, lookup, glyphs, k, false, false, Want { kind: .Glyph, value: u16_at(b, ligature + 2 + c * 2) })
+            if k == NOWHERE { break false }
+            used.push(k)
         } else { true }
-        if !fits { continue }
-        glyphs[i].id = u16_at(b, ligature).to_u32()
-        // Marks on the last letter come along.
-        let end = at + 1
-        while end < glyphs.len() && glyphs[end].from == glyphs[at].from { end += 1 }
-        for k in i..end { glyphs[k].from = glyphs[i].from }
+        if !whole { continue }
+        let marks = for u in used { if glyphs[u].kind != 3 { break false } } else { true }
+        // Marks remember which part of the ligature they were on.
+        let name: u32 = if marks { 0 } else { i.to_u32() + 1 }
+        let end = k + 1
+        while end < glyphs.len() && glyphs[end].from == glyphs[k].from { end += 1 }
+        let parts: u32 = 0
+        for u in 0..used.len() {
+            let own = if glyphs[used[u]].kind == 2 { std.num.max(glyphs[used[u]].parts, 1) } else { 1 }
+            let old = glyphs[used[u]].ligature
+            let to = if u + 1 < used.len() { used[u + 1] } else { glyphs.len() }
+            for m in used[u] + 1..to {
+                if u + 1 == used.len() && (glyphs[m].kind != 3 || old == 0 || glyphs[m].ligature != old || glyphs[m].part == 0) { break }
+                if !marks {
+                    glyphs[m].ligature = name
+                    glyphs[m].part = parts + std.num.min(std.num.max(glyphs[m].part, 1), own)
+                }
+            }
+            parts += own
+        }
+        for m in i..end { glyphs[m].from = glyphs[i].from }
+        glyphs[i].become(font, u16_at(b, ligature).to_u32())
+        if font.classes == 0 && !marks { glyphs[i].kind = 2 }
+        if !marks {
+            glyphs[i].ligature = name
+            glyphs[i].part = 0
+            glyphs[i].parts = parts
+        }
         used.reverse()
-        for k in used { let _ = try glyphs.remove(k) }
-        return true
+        for u in 0..used.len() - 1 { let _ = try glyphs.remove(used[u]) }
+        return k + 2 - used.len()
     }
-    false
+    NOWHERE
 }
 
-/// Rules that depend on the glyphs around: coverages for those before, those to change and those after, then what to do.
-priv fn chain(b: [u8], list: u64, at: u64, mask: u32, mut glyphs: Vec<Glyph>, i: u64) -> u64 {
-    let p = at + 2
-    let before = u16_at(b, p)
+/// Glyphs in a row that a rule wants: how many, where the font lists them, and how to read what it lists.
+@derive(Copy)
+priv struct Pattern {
+    count: u64
+    at: u64
+    kind: Want.Kind
+    /// The table of classes, or what coverages are relative to.
+    base: u64
+}
+
+priv fn Pattern.want(row: Pattern, b: [u8], i: u64) -> Want {
+    let value = u16_at(b, row.at + i * 2)
+    if row.kind is .Coverage { Want { kind: .Coverage, at: row.base + value } } else { Want { kind: row.kind, at: row.base, value } }
+}
+
+/// Rules that depend on the glyphs around, and say which other rules to apply to some of them.
+priv fn context(font: Font, rules: Rules, lookup: Lookup, at: u64, mut glyphs: Vec<Glyph>, i: u64, depth: u64) -> u64 {
+    let b: [u8] = font.bytes
+    let chained = lookup.kind == (if rules.moves { 8 } else { 6 })
+    let id = glyphs[i].id
+    let none = Pattern { count: 0, at, kind: .Coverage, base: at }
+    let format = u16_at(b, at)
+    if format == 3 {
+        // `input` counts the glyph at `i` too.
+        let (before, input, after, records) = if chained {
+            let p = at + 2
+            let before = Pattern { count: u16_at(b, p), at: p + 2, ..none }
+            p += 2 + before.count * 2
+            let input = Pattern { count: u16_at(b, p), at: p + 2, ..none }
+            p += 2 + input.count * 2
+            let after = Pattern { count: u16_at(b, p), at: p + 2, ..none }
+            (before, input, after, p + 2 + after.count * 2)
+        } else {
+            let count = u16_at(b, at + 2)
+            (none, Pattern { count, at: at + 6, ..none }, none, at + 6 + count * 2)
+        }
+        if input.count == 0 || !fits(b, input.want(b, 0), id) { return NOWHERE }
+        let rest = Pattern { count: input.count - 1, at: input.at + 2, ..input }
+        let actions = if chained { (u16_at(b, records), records + 2) } else { (u16_at(b, at + 4), records) }
+        return around(font, rules, lookup, before, rest, after, actions, mut glyphs, i, depth)
+    }
+    let .Some(n) = coverage(b, at + u16_at(b, at + 2), id) else { return NOWHERE }
+    let kind: Want.Kind = if format == 1 { .Glyph } else { .Class }
+    // The tables of classes for the glyphs before, those to change and those after. Rules for single glyphs have none.
+    let classes = [0u64; 3]
+    if format == 2 {
+        if chained { for c in 0..3 { classes[c] = at + u16_at(b, at + 4 + c * 2) } } else { classes[1] = at + u16_at(b, at + 4) }
+    }
+    let own = classes[1]
+    let which = if format == 1 { n } else { class_of(b, own, id) }
+    let sets = at + 4 + (if format == 1 { 0 } else if chained { 6 } else { 2 })
+    if which >= u16_at(b, sets) || u16_at(b, sets + 2 + which * 2) == 0 { return NOWHERE }
+    let set = at + u16_at(b, sets + 2 + which * 2)
+    for r in 0..u16_at(b, set) {
+        let p = set + u16_at(b, set + 2 + r * 2)
+        let next = if chained {
+            let before = Pattern { count: u16_at(b, p), at: p + 2, kind, base: classes[0] }
+            p += 2 + before.count * 2
+            let rest = Pattern { count: u16_at(b, p) - 1, at: p + 2, kind, base: own }
+            p += 2 + rest.count * 2
+            let after = Pattern { count: u16_at(b, p), at: p + 2, kind, base: classes[2] }
+            p += 2 + after.count * 2
+            around(font, rules, lookup, before, rest, after, (u16_at(b, p), p + 2), mut glyphs, i, depth)
+        } else {
+            let rest = Pattern { count: u16_at(b, p) - 1, at: p + 4, kind, base: own }
+            around(font, rules, lookup, none, rest, none, (u16_at(b, p + 2), p + 4 + rest.count * 2), mut glyphs, i, depth)
+        }
+        if next != NOWHERE { return next }
+    }
+    NOWHERE
+}
+
+/// Applies the `actions` of a rule, as many as the first number and listed at the second, if all glyphs around are as it wants.
+priv fn around(font: Font, rules: Rules, lookup: Lookup, before: Pattern, rest: Pattern, after: Pattern, actions: (u64, u64), mut glyphs: Vec<Glyph>, i: u64, depth: u64) -> u64 {
+    let b: [u8] = font.bytes
+    let places: Vec<u64> = [i]
     let k = i
-    for c in 0..before {
-        loop {
-            if k == 0 { return 0 }
-            k -= 1
-            if !glyphs[k].hidden { break }
-        }
-        if coverage(b, at + u16_at(b, p + 2 + c * 2), glyphs[k].id) is .None { return 0 }
+    for c in 0..rest.count {
+        k = neighbor(font, rules, lookup, glyphs, k, false, false, rest.want(b, c))
+        if k == NOWHERE { return NOWHERE }
+        places.push(k)
     }
-    p += 2 + before * 2
-    let inputs: Vec<u64> = []
-    let input = u16_at(b, p)
+    let end = k + 1
     k = i
-    for c in 0..input {
-        if c > 0 { k = next_shown(glyphs, k) }
-        if k >= glyphs.len() || glyphs[k].mask & mask == 0 || coverage(b, at + u16_at(b, p + 2 + c * 2), glyphs[k].id) is .None { return 0 }
-        inputs.push(k)
+    for c in 0..before.count {
+        k = neighbor(font, rules, lookup, glyphs, k, true, true, before.want(b, c))
+        if k == NOWHERE { return NOWHERE }
     }
-    p += 2 + input * 2
-    let after = u16_at(b, p)
-    for c in 0..after {
-        k = next_shown(glyphs, k)
-        if k >= glyphs.len() || coverage(b, at + u16_at(b, p + 2 + c * 2), glyphs[k].id) is .None { return 0 }
+    k = end - 1
+    for c in 0..after.count {
+        k = neighbor(font, rules, lookup, glyphs, k, false, true, after.want(b, c))
+        if k == NOWHERE { return NOWHERE }
     }
-    p += 2 + after * 2
-    for r in 0..u16_at(b, p) {
-        let which = u16_at(b, p + 2 + r * 4)
-        let index = u16_at(b, p + 4 + r * 4)
-        if which < inputs.len() {
-            let _ = substitute(b, list, lookup_at(b, list, index, mask), mut glyphs, inputs[which])
+    for r in 0..actions.0 {
+        let which = u16_at(b, actions.1 + r * 4)
+        if which >= places.len() || places[which] >= glyphs.len() { continue }
+        let old = glyphs.len()
+        let inner = lookup_at(b, rules.list, rules.moves, u16_at(b, actions.1 + 2 + r * 4), lookup.mask, lookup.joins)
+        let _ = apply(font, rules, inner, mut glyphs, places[which], depth + 1)
+        // Later places move along with what came or went.
+        if glyphs.len() > old {
+            let more = glyphs.len() - old
+            end += more
+            let moved = places[0..which + 1].to_vec()
+            for m in 0..more { moved.push(places[which] + m + 1) }
+            for m in which + 1..places.len() { moved.push(places[m] + more) }
+            places = move moved
+        } else if glyphs.len() < old {
+            let less = old - glyphs.len()
+            end = std.num.max(end - std.num.min(less, end), places[which])
+            let moved = places[0..which + 1].to_vec()
+            for m in which + 1 + less..places.len() { moved.push(places[m] - less) }
+            places = move moved
         }
     }
-    inputs[inputs.len() - 1] - i + 1
+    std.num.max(end, i + 1)
 }
 
-/// Applies a GPOS lookup at one glyph, and returns the one to go on with.
-priv fn position(b: [u8], lookup: Lookup, mut glyphs: Vec<Glyph>, i: u64, mut bases: Vec<u32>) -> u64 {
-    if glyphs[i].mask & lookup.mask == 0 { return i + 1 }
-    let kind = u16_at(b, lookup.at)
-    for s in 0..u16_at(b, lookup.at + 4) {
-        let at = lookup.at + u16_at(b, lookup.at + 6 + s * 2)
-        if kind == 2 {
-            // Kerning passes over marks if the lookup says so.
-            let pass = u16_at(b, lookup.at + 2) & 8 != 0
-            if pass && glyphs[i].mark { return i + 1 }
-            let k = i + 1
-            while k < glyphs.len() && (glyphs[k].hidden || (pass && glyphs[k].mark)) { k += 1 }
-            if k == glyphs.len() { return i + 1 }
-            if kern(b, at, mut glyphs, i, k) { return if u16_at(b, at + 6) == 0 { k } else { k + 1 } }
-        }
-        if kind == 4 {
-            let base = i
-            while base > 0 {
-                base -= 1
-                // A mark doesn't reach over a joiner, which has no anchors itself.
-                if !glyphs[base].mark && (!glyphs[base].hidden || glyphs[base].code == 0x200d) { break }
-            }
-            if base < i && !glyphs[base].mark && attach(b, at, mut glyphs, base, i) {
-                bases[i] = (i - base).to_u32()
-                return i + 1
-            }
-        }
-    }
+/// Moves one glyph.
+priv fn shift(b: [u8], at: u64, mut glyphs: Vec<Glyph>, i: u64) -> u64 {
+    let .Some(n) = coverage(b, at + u16_at(b, at + 2), glyphs[i].id) else { return NOWHERE }
+    let format = u16_at(b, at + 4)
+    add_value(b, format, if u16_at(b, at) == 1 { at + 6 } else { at + 8 + n * format.popcount() * 2 }, mut glyphs[i])
     i + 1
 }
 
 /// Moves two glyphs closer or further apart by a table of pairs, or of classes of them.
-priv fn kern(b: [u8], at: u64, mut glyphs: Vec<Glyph>, i: u64, k: u64) -> bool {
-    let .Some(n) = coverage(b, at + u16_at(b, at + 2), glyphs[i].id) else { return false }
+priv fn pair(font: Font, rules: Rules, lookup: Lookup, at: u64, mut glyphs: Vec<Glyph>, i: u64) -> u64 {
+    let b: [u8] = font.bytes
+    let .Some(n) = coverage(b, at + u16_at(b, at + 2), glyphs[i].id) else { return NOWHERE }
+    let k = neighbor(font, rules, lookup, glyphs, i, false, false, Want { kind: .Any })
+    if k == NOWHERE { return NOWHERE }
     let formats = (u16_at(b, at + 4), u16_at(b, at + 6))
     let size = formats.0.popcount() * 2
     let row = size + formats.1.popcount() * 2
@@ -349,20 +597,21 @@ priv fn kern(b: [u8], at: u64, mut glyphs: Vec<Glyph>, i: u64, k: u64) -> bool {
         let low: u64 = 0
         let high = u16_at(b, set)
         loop {
-            if low >= high { return false }
+            if low >= high { return NOWHERE }
             let mid = (low + high) / 2
-            let pair = set + 2 + mid * (row + 2)
-            let id = u16_at(b, pair)
-            if second < id { high = mid } else if second > id { low = mid + 1 } else { break pair + 2 }
+            let entry = set + 2 + mid * (row + 2)
+            let id = u16_at(b, entry)
+            if second < id { high = mid } else if second > id { low = mid + 1 } else { break entry + 2 }
         }
     } else {
         let c1 = class_of(b, at + u16_at(b, at + 8), glyphs[i].id)
         let c2 = class_of(b, at + u16_at(b, at + 10), second)
+        if c1 >= u16_at(b, at + 12) || c2 >= u16_at(b, at + 14) { return NOWHERE }
         at + 16 + (c1 * u16_at(b, at + 14) + c2) * row
     }
     add_value(b, formats.0, value, mut glyphs[i])
     add_value(b, formats.1, value + size, mut glyphs[k])
-    true
+    if formats.1 == 0 { k } else { k + 1 }
 }
 
 priv fn add_value(b: [u8], format: u64, at: u64, mut glyph: Glyph) {
@@ -372,18 +621,81 @@ priv fn add_value(b: [u8], format: u64, at: u64, mut glyph: Glyph) {
     if format & 4 != 0 { glyph.advance += i16_at(b, p) }
 }
 
-/// Puts a mark where its anchor meets that of the letter before it.
-priv fn attach(b: [u8], at: u64, mut glyphs: Vec<Glyph>, base: u64, mark: u64) -> bool {
-    let .Some(m) = coverage(b, at + u16_at(b, at + 2), glyphs[mark].id) else { return false }
-    let .Some(n) = coverage(b, at + u16_at(b, at + 4), glyphs[base].id) else { return false }
+/// Puts a mark where its anchor meets that of the letter, the part of a ligature or the mark before it.
+priv fn attach(font: Font, rules: Rules, lookup: Lookup, at: u64, mut glyphs: Vec<Glyph>, i: u64) -> u64 {
+    let b: [u8] = font.bytes
+    let .Some(m) = coverage(b, at + u16_at(b, at + 2), glyphs[i].id) else { return NOWHERE }
+    let onto = i
+    if lookup.kind == 6 {
+        // Only what sits on the same letter, or on the same part of a ligature.
+        onto = neighbor(font, rules, Lookup { flags: lookup.flags & 0xfff1, ..lookup }, glyphs, i, true, false, Want { kind: .Any })
+        if onto == NOWHERE || glyphs[onto].kind != 3 { return NOWHERE }
+        let (a, c) = (glyphs[i], glyphs[onto])
+        let together = if a.ligature == c.ligature { a.ligature == 0 || a.part == c.part } else { (a.ligature > 0 && a.part == 0) || (c.ligature > 0 && c.part == 0) }
+        if !together { return NOWHERE }
+    } else {
+        loop {
+            onto = neighbor(font, rules, Lookup { flags: 8, ..lookup }, glyphs, onto, true, false, Want { kind: .Any })
+            if onto == NOWHERE { return NOWHERE }
+            // Of glyphs that were one, the first has the marks, unless a later one has a place for them.
+            let g = glyphs[onto]
+            if lookup.kind == 5 || coverage(b, at + u16_at(b, at + 4), g.id) is .Some(_) || g.split == 0 || onto == 0 || glyphs[onto - 1].kind == 3 || glyphs[onto - 1].from != g.from || glyphs[onto - 1].split + 1 != g.split { break }
+        }
+    }
+    let .Some(n) = coverage(b, at + u16_at(b, at + 4), glyphs[onto].id) else { return NOWHERE }
     let classes = u16_at(b, at + 6)
     let marks = at + u16_at(b, at + 8)
     let bases = at + u16_at(b, at + 10)
     let class = u16_at(b, marks + 2 + m * 4)
-    let there = u16_at(b, bases + 2 + (n * classes + class) * 2)
-    if there == 0 { return false }
+    let row = n
+    if lookup.kind == 5 {
+        bases += u16_at(b, bases + 2 + n * 2)
+        let parts = u16_at(b, bases)
+        if parts == 0 { return NOWHERE }
+        let mark = glyphs[i]
+        row = (if mark.ligature > 0 && mark.ligature == glyphs[onto].ligature && mark.part > 0 { std.num.min(parts, mark.part.to_u64()) } else { parts }) - 1
+    }
+    let there = u16_at(b, bases + 2 + (row * classes + class) * 2)
+    if there == 0 { return NOWHERE }
     let here = marks + u16_at(b, marks + 4 + m * 4)
-    glyphs[mark].dx = i16_at(b, bases + there + 2) - i16_at(b, here + 2)
-    glyphs[mark].dy = i16_at(b, bases + there + 4) - i16_at(b, here + 4)
-    true
+    glyphs[i].dx = i16_at(b, bases + there + 2) - i16_at(b, here + 2)
+    glyphs[i].dy = i16_at(b, bases + there + 4) - i16_at(b, here + 4)
+    glyphs[i].onto = (i - onto).to_u32()
+    i + 1
+}
+
+/// Kerning from a `kern` table, which older fonts have instead of GPOS rules.
+priv fn kern_pairs(font: Font, mut glyphs: Vec<Glyph>) {
+    let b: [u8] = font.bytes
+    let plain = Lookup { index: 0, at: 0, mask: ALWAYS, count: 0, flags: 8, far: false, joins: true, kind: 0, filter: 0 }
+    let table = font.kern + 4
+    for _ in 0..u16_at(b, font.kern + 2) {
+        let entries = u16_at(b, table + 6)
+        // Horizontal kerning as a sorted list of pairs.
+        if u16_at(b, table + 4) & 0xff07 == 1 {
+            let i: u64 = 0
+            while i < glyphs.len() {
+                let k = if glyphs[i].kind == 3 { NOWHERE } else { neighbor(font, Rules { moves: true }, plain, glyphs, i, false, false, Want { kind: .Any }) }
+                if k == NOWHERE { i += 1; continue }
+                let wanted = (glyphs[i].id.to_u64() << 16) | glyphs[k].id.to_u64()
+                let low: u64 = 0
+                let high = entries
+                while low < high {
+                    let mid = (low + high) / 2
+                    let here = u32_at(b, table + 14 + mid * 6)
+                    if wanted == here {
+                        let value = i16_at(b, table + 18 + mid * 6)
+                        let first = value >> 1
+                        glyphs[i].advance += first
+                        glyphs[k].advance += value - first
+                        glyphs[k].dx += value - first
+                        break
+                    }
+                    if wanted < here { high = mid } else { low = mid + 1 }
+                }
+                i = k
+            }
+        }
+        table += u16_at(b, table + 2)
+    }
 }

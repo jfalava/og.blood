@@ -38,26 +38,14 @@ pub fn c_breaks(text: [u8], words: u32, mut out: [u32]) -> u32 {
     n.to_u32()
 }
 
-/// `text` in capitals.
-@export("check_uppercase")
-pub fn c_uppercase(text: [u8], mut out: [u8]) -> u32 {
-    let to = og.uppercase(text.to_str() ?? "")
-    for i in 0..to.len() { out[i] = to.byte(i) }
-    to.len().to_u32()
-}
-
 /// Outlines of a card's texts, in px: for each text the number of its values, then for each segment 0 for a move, 1 for a line or
-/// 2 for a curve, and its points. `fields` has the texts of the card one after another, each ending where `ends` says.
+/// 2 for a curve, and its points. `fields` has the card's seed and texts one after another, each ending where `ends` says.
 @export("check_layout")
-pub fn c_layout(theme: [u8], fields: [u8], ends: [u32], mut out: [f32]) -> u32 {
-    let theme = try { og.card.Theme.parse(theme)? } catch { og.Error.Malformed => return 0 }
-    let layout = og.card.Card.from_fields(fields, ends).layout(theme)
+pub fn c_layout(file: [u8], fields: [u8], ends: [u32], mut out: [f32]) -> u32 {
+    let template = try { og.card.Template.parse(file)? } catch { og.Error.Malformed => return 0 }
+    let layout = template.layout(og.card.Card.from_fields(fields, ends))
     let n: u64 = 0
-    n = add_outlines(theme.regular, layout.place, mut out, n)
-    n = add_outlines(theme.semibold, layout.title, mut out, n)
-    n = add_outlines(theme.regular, layout.description, mut out, n)
-    n = add_outlines(theme.semibold, layout.name, mut out, n)
-    n = add_outlines(theme.regular, layout.byline, mut out, n)
+    for i in 0..layout.len() { n = add_outlines(template.fonts[template.texts[i].font], layout[i], mut out, n) }
     n.to_u32()
 }
 

@@ -4,19 +4,22 @@ namespace og
 pub struct Ink {
     /// Luma and both chromas of each color, up to 255 and from -128 to 127.
     priv colors: Vec<[f32; 3]> = []
+    /// Blocks across the card and down.
+    priv wide: u64
+    priv tall: u64
     /// For every block of the card, a bit for each color in it.
-    priv marks: Vec<u8>
+    priv marks: Vec<u32>
     /// For each color and block, which of the `cells` it has.
-    priv places: Vec<u16> = []
+    priv places: Vec<u32> = []
     /// 64 pixels each, from 0 to 255.
     priv cells: Vec<u8> = []
     /// Room to draw a glyph in. All zeros in between.
     priv sums: Vec<f32> = []
 }
 
-pub fn Ink.new() -> Ink { Ink { marks: Vec.filled<u8>(WIDE * TALL, 0) } }
+pub fn Ink.new(wide: u64, tall: u64) -> Ink { Ink { wide, tall, marks: Vec.filled<u32>(wide * tall, 0) } }
 
-/// Adds a color, which goes over those before it, unless it is the last one again. There can be up to 5.
+/// Adds a color, which goes over those before it, unless it is the last one again. There can be up to 32.
 pub fn Ink.add_color(mut ink: Ink, rgb: [f32; 3]) {
     let color = to_ycc(rgb)
     if ink.colors.len() > 0 {
@@ -24,7 +27,7 @@ pub fn Ink.add_color(mut ink: Ink, rgb: [f32; 3]) {
         if last[0] == color[0] && last[1] == color[1] && last[2] == color[2] { return }
     }
     ink.colors.push(color)
-    ink.places.append_copy(Vec.filled<u16>(WIDE * TALL, 0))
+    ink.places.append_copy(Vec.filled<u32>(ink.wide * ink.tall, 0))
 }
 
 /// Draws glyphs in the color that was added last, as strong as `opacity`, which goes up to 1.
@@ -48,7 +51,7 @@ priv fn draw_glyph(mut ink: Ink, font: Font, p: Placed, strength: f32) {
             x0 = std.f32.min(x0, s.cx); x1 = std.f32.max(x1, s.cx); y0 = std.f32.min(y0, s.cy); y1 = std.f32.max(y1, s.cy)
         }
     }
-    if x1 <= 0.0 || y1 <= 0.0 || x0 >= (WIDE * 8).to_f32() || y0 >= (TALL * 8).to_f32() { return }
+    if x1 <= 0.0 || y1 <= 0.0 || x0 >= (ink.wide * 8).to_f32() || y0 >= (ink.tall * 8).to_f32() { return }
     // Whole blocks across. The last pixel of a row may spill into one more.
     let left = std.f32.floor(x0 / 8.0).to_i32()
     let top = std.f32.floor(y0).to_i32()
@@ -92,10 +95,10 @@ priv fn draw_glyph(mut ink: Ink, font: Font, p: Placed, strength: f32) {
             let c = std.simd.f32x4.load_slice(ink.sums, at + 4)
             let flat = std.simd.boolx4.all(a == empty) && std.simd.boolx4.all(c == empty)
             if flat && std.f32.abs(sum) * strength < 0.5 { continue }
-            if y < 0 || bx < 0 || y >= (TALL * 8).to_i32() || bx >= WIDE.to_i32() {
+            if y < 0 || bx < 0 || y >= (ink.tall * 8).to_i32() || bx >= ink.wide.to_i32() {
                 for i in 0..8 { sum += ink.sums[at + i] }
             } else {
-                let cell = cell_at(mut ink, (y >> 3).to_u64() * WIDE + bx.to_u64()) + (y & 7).to_u64() * 8
+                let cell = cell_at(mut ink, (y >> 3).to_u64() * ink.wide + bx.to_u64()) + (y & 7).to_u64() * 8
                 for i in 0..8 {
                     sum += ink.sums[at + i]
                     let cover = (std.f32.min(std.f32.abs(sum), 1.0) * strength + 0.5).to_u32()
@@ -114,11 +117,11 @@ priv fn draw_glyph(mut ink: Ink, font: Font, p: Placed, strength: f32) {
 @overflow(wrap)
 priv fn cell_at(mut ink: Ink, block: u64) -> u64 {
     let color = ink.colors.len() - 1
-    let bit = (1u32 << color.to_u32()).to_u8()
-    let place = color * WIDE * TALL + block
+    let bit = 1u32 << color.to_u32()
+    let place = color * ink.wide * ink.tall + block
     if ink.marks[block] & bit == 0 {
         ink.marks[block] |= bit
-        ink.places[place] = (ink.cells.len() / 64).to_u16()
+        ink.places[place] = (ink.cells.len() / 64).to_u32()
         for _ in 0..64 { ink.cells.push(0) }
     }
     ink.places[place].to_u64() * 64

@@ -1,5 +1,5 @@
-// Compares shaping, line breaking, words and capitals with HarfBuzz, linebreak and Intl on many random texts.
-//   node check/shape.mjs [how many texts]
+// Compares shaping, line breaking and words with HarfBuzz, linebreak and Intl on many random texts.
+//   node check/shape.mjs [how many texts] [font files]
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 const Breaker = require("linebreak");
 const hb = await require("harfbuzzjs");
 const count = Number(process.argv[2] ?? 20000);
-const files = ["Regular", "SemiBold"].map((name) => require.resolve(`@jfalava/ui-brand/ttf/IBMPlexSans-${name}.ttf`));
+const files = process.argv[3] ? process.argv.slice(3) : ["open-sans/400Regular/OpenSans_400Regular", "open-sans/700Bold/OpenSans_700Bold", "playfair-display/700Bold/PlayfairDisplay_700Bold"].map((name) => require.resolve(`@expo-google-fonts/${name}.ttf`));
 
 const { exports: wasm } = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(new URL("../out/check.wasm", import.meta.url))), {});
 wasm.__wasm_call_ctors?.();
@@ -30,7 +30,7 @@ const compare = (what, text, mine, theirs) => {
   all.push(`${JSON.stringify(text)} ${[...text].map((c) => c.codePointAt(0).toString(16)).join(" ")}\n    ours   ${JSON.stringify(mine)}\n    theirs ${JSON.stringify(theirs)}`);
 };
 
-const words = "The quick brown fox jumps over 13 lazy dogs AVATAR To Wa Type fi office affine LT Ty. Yo “quotes” don't it’s e.g. 3.14 1,000 a/b well-known — (see) [x] #1 50% $5 C++ v1.2.3 @jfalava/og foo_bar README.md Ångström naïve Œuvre Привет мир Ελλάδα ½ 1⁄2 23⁄45 … ¿qué? «oui» https://jfa.dev/docs/a-b ".split(" ");
+const words = "The quick brown fox jumps over 13 lazy dogs AVATAR To Wa Type fi office affine LT Ty. Yo “quotes” don't it’s e.g. 3.14 1,000 a/b well-known — (see) [x] #1 50% $5 C++ v1.2.3 @scope/name foo_bar README.md Ångström naïve Œuvre Привет мир Ελλάδα ½ 1⁄2 23⁄45 … ¿qué? «oui» https://example.com/docs/a-b ".split(" ");
 const marks = [..."̧̨̛̣̦̭̮̱̀́̂̃̄̆̇̈̉̊̋̌̒̅͂"];
 for (const file of files) {
   const bytes = readFileSync(file);
@@ -41,8 +41,12 @@ for (const file of files) {
   const face = hb.createFace(hb.createBlob(new Uint8Array(bytes)), 0);
   const theirs = hb.createFont(face);
   theirs.setScale(face.upem, face.upem);
-  // Right-to-left text and what only combines with other scripts is left out, as no brand font has it.
-  const letters = [...face.collectUnicodes()].filter((c) => c >= 0x20 && c !== 0x200e && c !== 0x200f && !(c >= 0xe000 && c < 0xf900) && c !== 0x0e3f).map((c) => String.fromCodePoint(c));
+  // Only the scripts that og.blood shapes: others need right-to-left text or rules of their own. The accents after U+1AB0 are for
+  // phonetic notation, and stay in the order they were typed.
+  const known = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Common}\p{Script=Inherited}]/u;
+  const letters = [...face.collectUnicodes()]
+    .filter((c) => c >= 0x20 && c !== 0x200e && c !== 0x200f && !(c >= 0xe000 && c < 0xf900) && !(c >= 0x1ab0 && c < 0x1b00) && !(c >= 0x1dc0 && c < 0x1e00) && known.test(String.fromCodePoint(c)))
+    .map((c) => String.fromCodePoint(c));
   const latin = letters.filter((c) => /[\p{L}]/u.test(c));
   const lacking = [..."\u1e96\u1e17\u01d8\u1e69\u212b\u01fa\u0231\u1e17\u1e4f\u1ee3\u4e2d"];
   for (let i = 0; i < count; i++) {
@@ -99,10 +103,8 @@ for (const file of files) {
     compare("line breaks", clean, numbers(wasm.check_breaks(input, size, 0, output, room / 4)), ends(breaks));
     const segments = [...new Intl.Segmenter(undefined, { granularity: "word" }).segment(clean)].map((s) => s.index + s.segment.length);
     compare("words", clean, numbers(wasm.check_breaks(input, size, 1, output, room / 4)), ends(segments));
-    const upper = wasm.check_uppercase(input, size, output, room);
-    compare("capitals", clean, new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, output, upper)), clean.toUpperCase());
   }
 }
 for (const [what, all] of Object.entries(failures)) console.log(`${what}: ${all.length} differ, such as\n  ${all.sort((a, b) => a.length - b.length).slice(0, 6).join("\n  ")}`);
 if (Object.keys(failures).length > 0) process.exit(1);
-console.log(`${files.length} fonts, ${count} texts each: shaping, line breaks, words and capitals are the same.`);
+console.log(`${files.length} fonts, ${count} texts each: shaping, line breaks and words are the same.`);

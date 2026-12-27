@@ -2,4 +2,4 @@
 import module from "./og.wasm";
 import { load } from "./draw.mjs";
 
-export const loadTheme = (theme) => load(module, theme);
+export const loadTemplate = (template) => load(module, template);
