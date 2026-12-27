@@ -26,6 +26,46 @@ pub fn c_read(file: [u8], wide: u32, tall: u32, whole: u32, blur: f32, rows: u32
     0
 }
 
+/// A picture as `columns` by `rows` averages of its pixels. `image.resize` sharpens, which makes cells next to an edge stand out.
+priv fn averaged(source: view image.Image, columns: u64, rows: u64) -> image.Image {
+    let wide = source.w.to_u64()
+    let across = pieces(wide, columns)
+    let sums = Vec.filled<f32>(columns * rows * 4, 0.0)
+    let line = Vec.filled<f32>(columns * 4, 0.0)
+    for (y, row, down) in pieces(source.h.to_u64(), rows) {
+        for i in 0..columns * 4 { line[i] = 0.0 }
+        for (x, column, share) in across {
+            let at = (y * wide + x) * 4
+            // Colors count as much as they cover.
+            let cover = source.pixels[at + 3].to_f32() * share
+            let color = cover / 255.0f32
+            for q in 0..3 { line[column * 4 + q] += source.pixels[at + q].to_f32() * color }
+            line[column * 4 + 3] += cover
+        }
+        for i in 0..columns * 4 { sums[row * columns * 4 + i] += line[i] * down }
+    }
+    let pixels = Vec.with_capacity<u8>(columns * rows * 4)
+    for i in 0..columns * rows {
+        let cover = sums[i * 4 + 3]
+        let back = if cover > 0.0 { 255.0f32 / cover } else { 0.0 }
+        for q in 0..3 { pixels.push(std.f32.min(sums[i * 4 + q] * back + 0.5, 255.0).to_u8()) }
+        pixels.push(std.f32.min(cover + 0.5, 255.0).to_u8())
+    }
+    image.Image { w: columns.to_u32(), h: rows.to_u32(), pixels: move pixels }
+}
+
+/// Every pixel of a side of `size` with the cell it is in, and how much of the cell that is. A pixel in more than one comes up for each.
+priv fn pieces(size: u64, cells: u64) -> Vec<(u64, u64, f32)> {
+    let out: Vec<(u64, u64, f32)> = []
+    for i in 0..size {
+        for cell in i * cells / size..((i + 1) * cells - 1) / size + 1 {
+            let covered = std.num.min((i + 1) * cells, (cell + 1) * size) - std.num.max(i * cells, cell * size)
+            out.push((i, cell, covered.to_f32() / size.to_f32()))
+        }
+    }
+    out
+}
+
 /// Each pixel of `small` as a cell, which together are `wide` by `tall`.
 priv fn pixelated(small: view image.Image, wide: u64, tall: u64) -> Vec<u8> {
     let (columns, rows) = (small.w.to_u64(), small.h.to_u64())
@@ -120,13 +160,15 @@ priv fn fit_picture(file: [u8], wide: u64, tall: u64, whole: bool, blur: f32, ro
     let scale: u64 = 8
     let picture = if header.format is .Jpeg {
         if pixels > MOST_WHOLE { scale = 4 }
-        for eighths in [2u64, 1] { if from.0 * eighths >= to.0 * 8 && from.1 * eighths >= to.1 * 8 { scale = eighths } }
+        // Cells need some pixels each, as one on the edge of two cells counts for both.
+        let each: u64 = if rows > 0 { 3 } else { 1 }
+        for eighths in [2u64, 1] { if from.0 * eighths >= to.0 * each * 8 && from.1 * eighths >= to.1 * each * 8 { scale = eighths } }
         image.jpeg_decode_with(file, caps, image.JpegOptions { scale: scale.to_u32() })?
     } else { image.decode(file, caps)? }
     // Reduced sizes are rounded up, so the last row or column can be mostly filling.
     let part = (share(from.0, scale, 8), share(from.1, scale, 8))
     if part.0 < picture.w.to_u64() || part.1 < picture.h.to_u64() { picture = middle(picture, part.0, part.1) }
-    let sized = upright(image.resize(picture, to.0.to_u32(), to.1.to_u32())?, turned)
+    let sized = upright(if rows > 0 { averaged(picture, to.0, to.1) } else { image.resize(picture, to.0.to_u32(), to.1.to_u32())? }, turned)
     let pixels = if rows > 0 { pixelated(sized, sw, sh) } else if blur > 0.0 { blurred(sized, sw, sh, blur) } else { sized.pixels }
     if sw == wide && sh == tall { return pixels }
     let out = Vec.filled<u8>(wide * tall * 4, 0)

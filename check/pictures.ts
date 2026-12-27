@@ -273,38 +273,62 @@ for (const [label, file, limit] of [
   }
 }
 
-// Cells, next to sharp's picture of that many pixels. sharp cuts to whole pixels of the result, which here are large, so it cuts first.
+// Cells, next to plain averages of the pixels that they cover. sharp's sizes don't do for this, as its filter sharpens like Blood's.
 const shows = { left: 47, top: 0, width: 545, height: 400 };
-for (const [rows, columns] of [
-  [21, 29],
-  [1, 1],
-  [110, 150],
-] satisfies [number, number][]) {
-  const ours = read("cells", opaque, { width: wide, height: tall, whole: 0, rows });
-  const cells = await sharp(await sharp(opaque).ensureAlpha().extract(shows).png().toBuffer())
-    .resize(columns, rows, { fit: "fill", fastShrinkOnLoad: false })
-    .raw()
-    .toBuffer();
-  const place = (i: number) => {
-    const [x, y] = [(i >> 2) % wide, Math.floor((i >> 2) / wide)];
-    return (
-      Math.floor(((y + 0.5) * rows) / tall) * columns + Math.floor(((x + 0.5) * columns) / wide)
+/** How much of a pixel is in a cell, of a side of `size` pixels in `cells`. */
+const within = (pixel: number, cell: number, size: number, cells: number) =>
+  Math.max(
+    0,
+    Math.min(pixel + 1, ((cell + 1) * size) / cells) - Math.max(pixel, (cell * size) / cells),
+  );
+const averages = (pixels: Uint8Array, columns: number, rows: number) => {
+  const sums = new Float64Array(columns * rows * 4);
+  for (let row = 0; row < rows; row++) {
+    for (let y = 0; y < shows.height; y++) {
+      const down = within(y, row, shows.height, rows);
+      for (let column = 0; down > 0 && column < columns; column++) {
+        const first = Math.floor((column * shows.width) / columns);
+        const last = Math.ceil(((column + 1) * shows.width) / columns);
+        for (let x = first; x < Math.min(last, shows.width); x++) {
+          const at = (y * shows.width + x) * 4;
+          const share = down * within(x, column, shows.width, columns) * nth(pixels, at + 3);
+          const to = (row * columns + column) * 4;
+          for (let q = 0; q < 4; q++) {
+            sums[to + q] = nth(sums, to + q) + share * (q === 3 ? 1 : nth(pixels, at + q));
+          }
+        }
+      }
+    }
+  }
+  const area = (shows.width * shows.height) / (columns * rows);
+  return Uint8Array.from(sums, (sum, i) =>
+    Math.round(i % 4 === 3 ? sum / area : sum / (nth(sums, i | 3) || 1)),
+  );
+};
+for (const [label, file] of [
+  ["a photo", opaque],
+  ["a picture with transparency", transparent],
+] satisfies [string, Buffer][]) {
+  const pixels = await sharp(file).ensureAlpha().extract(shows).raw().toBuffer();
+  for (const [rows, columns] of [
+    [21, 29],
+    [1, 1],
+    [109, 149],
+  ] satisfies [number, number][]) {
+    const cells = averages(pixels, columns, rows);
+    const [average, most] = compare(
+      read("cells", file, { width: wide, height: tall, whole: 0, rows }),
+      Uint8Array.from({ length: wide * tall * 4 }, (_, i) => {
+        const [x, y] = [(i >> 2) % wide, Math.floor((i >> 2) / wide)];
+        const row = Math.floor(((y + 0.5) * rows) / tall);
+        return nth(cells, (row * columns + Math.floor(((x + 0.5) * columns) / wide)) * 4 + (i & 3));
+      }),
     );
-  };
-  const first = new Map<number, number>();
-  const even = ours.every((value, i) => {
-    const key = place(i) * 4 + (i & 3);
-    first.set(key, first.get(key) ?? value);
-    return first.get(key) === value;
-  });
-  const [average] = compare(
-    ours,
-    Uint8Array.from(ours, (_, i) => nth(cells, place(i) * 4 + (i & 3))),
-  );
-  report(
-    even && average <= 1,
-    `${rows} rows of ${columns} cells: ${even ? "even" : "not even"}, ${average.toFixed(2)} of 255 off on average`,
-  );
+    report(
+      most <= 1.5,
+      `${rows} rows of ${columns} cells of ${label}: ${average.toFixed(2)} of 255 off on average, ${most.toFixed(1)} at most`,
+    );
+  }
 }
 
 /** What reading a file ends in, which has to be pixels or an error that names the picture. */
