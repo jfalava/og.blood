@@ -158,7 +158,16 @@ It reads PNG, JPEG, WebP, GIF, BMP, QOI and PPM, and turns photos upright. Of an
 
 A `blur` adds about 10 ms to a photo of 640 by 630 that comes in that size, and next to nothing to a larger JPEG file. `pixelate` adds 2 ms or so, and makes larger JPEG files faster to read, as it needs less of them.
 
-JPEG files can have up to 25 million pixels, and others 9 million. Files at these limits worked in tests on Cloudflare, but they leave little room: a PNG file of 9 million pixels takes around 100 MB while it is read, and one with 16 bits per channel or a progressive JPEG file of 25 million up to 150 MB. Cloudflare only promises a Worker 128 MB for everything.
+Files can only have so many pixels, as Cloudflare only promises a Worker 128 MB for everything:
+
+| File | Most pixels |
+| --- | --- |
+| JPEG, shown at a quarter of its size or smaller | 67 million |
+| JPEG, shown larger than that | 25 million |
+| Progressive JPEG, at any size | 25 million in 4:2:0, 16 million in 4:4:4, 12 million in CMYK |
+| All others | 9 million |
+
+A JPEG file of 6144 by 8192 with 3.4 MB takes 10 to 30 MB while it is read, as only the smaller picture is ever made. Progressive ones have to be kept whole, which takes up to 100 MB. A PNG file of 9 million pixels takes around 100 MB too, and one with 16 bits per channel up to 150 MB, so keep those smaller. This includes a copy of the file, and the one that you pass comes on top.
 
 Several pictures on a card take as much memory as the largest of them. Each template takes about 4 to 7 MB of its own once it has drawn a card, and more with whole Japanese or Chinese fonts.
 

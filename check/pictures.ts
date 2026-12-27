@@ -202,6 +202,14 @@ await check(
   "JPEG of 10 megapixels",
   await draw(4096, 2560, true).sharp().jpeg({ quality: 90 }).toBuffer(),
 );
+await check(
+  "JPEG of 50 megapixels, on its side",
+  await sharp(opaque)
+    .resize(8960, 5600, { fit: "fill" })
+    .withMetadata({ orientation: 6 })
+    .jpeg({ quality: 90 })
+    .toBuffer(),
+);
 // Here both round, each in its own way, by less than half a pixel.
 await check(
   "JPEG of odd sizes",
@@ -335,9 +343,9 @@ for (const [label, file] of [
 }
 
 /** What reading a file ends in, which has to be pixels or an error that names the picture. */
-const outcome = (file: Uint8Array) => {
+const outcome = (file: Uint8Array, [width, height]: readonly [number, number] = [60, 40]) => {
   try {
-    read("avatar", file, { width: 60, height: 40, whole: 0 });
+    read("avatar", file, { width, height, whole: 0 });
     done();
     return "drawn";
   } catch (error) {
@@ -361,15 +369,39 @@ const strange: [label: string, file: Uint8Array, wanted: RegExp][] = [
     await plain(3001, 3000).png().toBuffer(),
     /avatar has too many pixels/u,
   ],
-  ["a JPEG file of 5000 by 5000", await plain(5000, 5000).jpeg().toBuffer(), /drawn/u],
-  [
-    "a JPEG file of 5001 by 5000",
-    await plain(5001, 5000).jpeg().toBuffer(),
-    /avatar has too many pixels/u,
-  ],
 ];
 for (const [label, file, wanted] of strange) {
   report(wanted.test(outcome(file)), `${label}: ${outcome(file)}`);
+}
+// The most pixels that JPEG files can have, and one row or column more. A place of 1200 by 630 needs half the size of a file 3000 wide.
+const avatar: [number, number] = [60, 40];
+const wideCard: [number, number] = [1200, 630];
+const jpeg = (width: number, height: number, progressive: boolean, chromaSubsampling = "4:2:0") =>
+  plain(width, height).jpeg({ progressive, chromaSubsampling }).toBuffer();
+const full = await jpeg(4001, 4000, true, "4:4:4");
+const jpegs: [label: string, file: Uint8Array, place: [number, number], fits: boolean][] = [
+  ["8192 by 8192", await jpeg(8192, 8192, false), avatar, true],
+  ["8193 by 8192", await jpeg(8193, 8192, false), avatar, false],
+  ["8192 by 8192, shown large", await jpeg(8192, 8192, false), wideCard, true],
+  ["3000 by 8333, shown large", await jpeg(3000, 8333, false), wideCard, true],
+  ["3000 by 8334, shown large", await jpeg(3000, 8334, false), wideCard, false],
+  ["5000 by 5000, progressive", await jpeg(5000, 5000, true), avatar, true],
+  ["5001 by 5000, progressive", await jpeg(5001, 5000, true), avatar, false],
+  ["4000 by 4000, progressive in 4:4:4", await jpeg(4000, 4000, true, "4:4:4"), avatar, true],
+  ["4001 by 4000, progressive in 4:4:4", full, avatar, false],
+  [
+    "4001 by 4000, with a marker that has no size",
+    Buffer.concat([full.subarray(0, 2), Buffer.from([0xff, 0xd0]), full.subarray(2)]),
+    avatar,
+    false,
+  ],
+];
+for (const [label, file, place, fits] of jpegs) {
+  const end = outcome(file, place);
+  report(
+    fits ? end === "drawn" : end.includes("avatar has too many pixels"),
+    `a JPEG file of ${label}: ${end}`,
+  );
 }
 
 // Every format cut short in many places, and with random bytes changed.
@@ -451,6 +483,9 @@ memoryOf("Six templates with pictures of 1.6 megapixels", 64, () => {
   for (let i = 0; i < 6; i++) {
     loadTemplate(template)(seven(usual));
   }
+});
+memoryOf("Seven JPEG pictures of 67 megapixels", 32, () => {
+  loadTemplate(template)(seven(Uint8Array.from(nth(jpegs, 0)[1])));
 });
 if (failed) {
   process.exit(1);

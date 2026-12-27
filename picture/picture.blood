@@ -3,8 +3,10 @@ namespace og.picture
 
 /// Reading all of a picture takes about 10 bytes for each pixel, and a Worker has 128 MB for everything.
 priv const MOST_WHOLE: u64 = 9_000_000
-/// JPEG files can be read at a part of their size.
-priv const MOST_JPEG: u64 = 25_000_000
+/// JPEG files can be read at a part of their size. This is for half of it, and for progressive files at any.
+priv const MOST_HALF: u64 = 25_000_000
+/// Progressive JPEG files take 2 bytes for each sample, at any size. A pixel has 1.5 samples in 4:2:0 and 3 in 4:4:4.
+priv const MOST_SAMPLES: u64 = 48_000_000
 
 /// Adding this to a small number leaves it rounded in the low bits.
 priv const ROUNDER: f32 = 12582912.0
@@ -141,10 +143,9 @@ priv fn bell(at: u64, to: u64, from: u64, blur: f32) -> Vec<(u64, f32)> {
 
 priv fn fit_picture(file: [u8], wide: u64, tall: u64, whole: bool, blur: f32, rows: u64) -> Vec<u8> fails { image.Error } {
     // Some writers split a PNG file into chunks of 8 KB, so large ones have thousands.
-    let caps = image.Caps { max_pixels: MOST_JPEG, max_chunks: 65_536 }
+    let caps = image.Caps { max_pixels: image.MAX_RASTER_PIXELS, max_chunks: 65_536 }
     let header = image.inspect(file, caps)?
     let pixels = header.w.to_u64() * header.h.to_u64()
-    if !(header.format is .Jpeg) && pixels > MOST_WHOLE { fail image.Error.PixelLimit { w: header.w, h: header.h } }
     let turned = orientation(file)
     // The place as the file sees it, which may lie on its side.
     let (w, h) = if turned >= 5 { (tall, wide) } else { (wide, tall) }
@@ -158,13 +159,15 @@ priv fn fit_picture(file: [u8], wide: u64, tall: u64, whole: bool, blur: f32, ro
     let to = if turned >= 5 { (size.1, size.0) } else { size }
     // In eighths. An eighth or a quarter of a JPEG file is faster to read and takes less memory. A half only takes less memory.
     let scale: u64 = 8
-    let picture = if header.format is .Jpeg {
+    if header.format is .Jpeg {
         if pixels > MOST_WHOLE { scale = 4 }
         // Cells need some pixels each, as one on the edge of two cells counts for both.
         let each: u64 = if rows > 0 { 3 } else { 1 }
         for eighths in [2u64, 1] { if from.0 * eighths >= to.0 * each * 8 && from.1 * eighths >= to.1 * each * 8 { scale = eighths } }
-        image.jpeg_decode_with(file, caps, image.JpegOptions { scale: scale.to_u32() })?
-    } else { image.decode(file, caps)? }
+    }
+    let fits = if header.format is .Jpeg { (scale < 4 || pixels <= MOST_HALF) && progressive_fits(file, pixels) } else { pixels <= MOST_WHOLE }
+    if !fits { fail image.Error.PixelLimit { w: header.w, h: header.h } }
+    let picture = if header.format is .Jpeg { image.jpeg_decode_with(file, caps, image.JpegOptions { scale: scale.to_u32() })? } else { image.decode(file, caps)? }
     // Reduced sizes are rounded up, so the last row or column can be mostly filling.
     let part = (share(from.0, scale, 8), share(from.1, scale, 8))
     if part.0 < picture.w.to_u64() || part.1 < picture.h.to_u64() { picture = middle(picture, part.0, part.1) }
@@ -178,6 +181,22 @@ priv fn fit_picture(file: [u8], wide: u64, tall: u64, whole: bool, blur: f32, ro
         let _ = std.slice.copy_from<u8>(mut out[at..at + sw * 4], pixels[y * sw * 4..(y + 1) * sw * 4])
     }
     out
+}
+
+/// Whether there is memory for a JPEG file if it is progressive. All of such a file has to be kept until its end.
+priv fn progressive_fits(file: [u8], pixels: u64) -> bool {
+    let frame = segment(file, 0xc2, b"")
+    // Without one, or with one that can't be read, which decoding refuses.
+    if frame.len() < 6 || frame.len() < 6 + frame[5].to_u64() * 3 { return true }
+    // Each color has its own number of samples in a block of `across` by `down` pixels.
+    let (samples, across, down): (u64, u64, u64) = (0, 1, 1)
+    for i in 0..frame[5].to_u64() {
+        let sampling = frame[7 + i * 3].to_u64()
+        samples += (sampling >> 4) * (sampling & 15)
+        across = std.num.max(across, sampling >> 4)
+        down = std.num.max(down, sampling & 15)
+    }
+    pixels <= MOST_HALF && pixels * samples <= MOST_SAMPLES * across * down
 }
 
 /// How much of a picture shows in a place, across and down, and how large it gets there.
@@ -243,17 +262,7 @@ priv fn orientation(file: [u8]) -> u32 {
 /// The EXIF data of a JPEG, PNG or WebP file, or nothing.
 priv fn find_exif(file: [u8]) -> [u8] {
     if starts(file, 0, b"\xff\xd8") {
-        let at: u64 = 2
-        while at + 4 <= file.len() && file[at] == 0xff {
-            let marker = file[at + 1]
-            if marker == 0xff { at += 1; continue }
-            if marker == 0xda || marker == 0xd9 { break }
-            // The size counts its own two bytes.
-            let size = number(file, at + 2, 2, true)
-            if size < 2 { break }
-            if marker == 0xe1 && starts(file, at + 4, b"Exif\x00\x00") { return cut(file, at + 4, size - 2) }
-            at += 2 + size
-        }
+        return segment(file, 0xe1, b"Exif\x00\x00")
     } else if starts(file, 0, b"\x89PNG") {
         let at: u64 = 8
         while at + 8 <= file.len() {
@@ -268,6 +277,24 @@ priv fn find_exif(file: [u8]) -> [u8] {
             if starts(file, at, b"EXIF") { return cut(file, at + 8, size) }
             at += 8 + size + size % 2
         }
+    }
+    file[0..0]
+}
+
+/// The first segment of a JPEG file with this marker that starts like this, or nothing. Only looks before the pixels.
+priv fn segment(file: [u8], wanted: u8, prefix: [u8]) -> [u8] {
+    let at: u64 = 2
+    while at + 4 <= file.len() && file[at] == 0xff {
+        let marker = file[at + 1]
+        if marker == 0xff { at += 1; continue }
+        // These have no size.
+        if marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7) { at += 2; continue }
+        if marker == 0xda || marker == 0xd9 { break }
+        // The size counts its own two bytes.
+        let size = number(file, at + 2, 2, true)
+        if size < 2 { break }
+        if marker == wanted && starts(file, at + 4, prefix) { return cut(file, at + 4, size - 2) }
+        at += 2 + size
     }
     file[0..0]
 }

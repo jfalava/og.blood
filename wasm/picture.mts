@@ -19,7 +19,7 @@ interface Pictures extends Module {
 const FLAWS = [
   "isn't a PNG, JPEG, WebP, GIF, BMP, QOI or PPM file that can be read",
   "is damaged",
-  "has too many pixels: more than 25 million in a JPEG file, or 9 million in another",
+  "has too many pixels: a JPEG file can have up to 67 million, or fewer if it is progressive or shown large, and other files 9 million",
 ];
 
 /** WebAssembly never gives memory back, so an instance that a card with a large picture left with more than this isn't used again. */
