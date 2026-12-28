@@ -171,7 +171,7 @@ A JPEG file of 6144 by 8192 with 3.4 MB takes 10 to 30 MB while it is read, as o
 
 Several pictures on a card take as much memory as the largest of them. Each template takes about 4 to 7 MB of its own once it has drawn a card, and more with whole Japanese or Chinese fonts.
 
-What reads pictures is about 350 kB after compression. Without this import, it isn't part of your Worker.
+What reads pictures is about 375 kB after compression. Without this import, it isn't part of your Worker.
 
 ## Drawing cards
 

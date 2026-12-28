@@ -145,6 +145,8 @@ priv fn fit_picture(file: [u8], wide: u64, tall: u64, whole: bool, blur: f32, ro
     // Some writers split a PNG file into chunks of 8 KB, so large ones have thousands.
     let caps = image.Caps { max_pixels: image.MAX_RASTER_PIXELS, max_chunks: 65_536 }
     let header = image.inspect(file, caps)?
+    // `image` reads these too, but only some kinds of TIFF, and `orientation` doesn't look in them.
+    if header.format is .Tga || header.format is .Tiff { fail image.Error.Unsupported }
     let pixels = header.w.to_u64() * header.h.to_u64()
     let turned = orientation(file)
     // The place as the file sees it, which may lie on its side.

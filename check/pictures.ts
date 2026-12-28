@@ -363,6 +363,11 @@ const strange: [label: string, file: Uint8Array, wanted: RegExp][] = [
   ["one byte", text("x"), /avatar isn't a PNG/u],
   ["an SVG file", text('<svg xmlns="http://www.w3.org/2000/svg"/>'), /avatar isn't a PNG/u],
   ["an AVIF file", await photo.sharp().avif().toBuffer(), /avatar isn't a PNG/u],
+  [
+    "a TIFF file",
+    await photo.sharp().tiff({ compression: "none" }).toBuffer(),
+    /avatar isn't a PNG/u,
+  ],
   ["a PNG file of 3000 by 3000", await plain(3000, 3000).png().toBuffer(), /drawn/u],
   [
     "a PNG file of 3001 by 3000",
