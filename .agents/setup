@@ -7,7 +7,7 @@ step() { echo "[$SECONDS s] $*"; }
 
 version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
 # Of the archive for that version. Change both together.
-sha256=cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
+sha256=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
 mkdir -p "$HOME/.local/bin"
 # Workflows have it already, from Blood's own action. `local` keeps another version from answering as the pinned one.
 if [[ "$(BLOOD_TOOLCHAIN=local blood --version 2> /dev/null)" != "blood $version "* ]]; then

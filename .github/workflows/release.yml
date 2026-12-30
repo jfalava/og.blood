@@ -20,7 +20,7 @@ jobs:
       - name: Tag matches the package version
         run: test "${GITHUB_REF_NAME#v}" = "$(jq -r .version wasm/package.json)"
       # As in ci.yml, but without its cache, so that what gets published is built with a Blood that was just downloaded and verified.
-      - uses: anomalyco/blood/.github/actions/setup-blood@635fdfc3b31d20361847ba01d5da6d3fd8193937 # v0.0.27
+      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
         with:
           cache: "false"
       - run: .agents/setup
