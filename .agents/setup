@@ -7,21 +7,24 @@ step() { echo "[$SECONDS s] $*"; }
 
 version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
 # Of the archive for that version. Change both together.
-sha256=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
-home="$HOME/.local/share/blood-$version"
-if ! [ -x "$home/blood" ]; then
-  step "Blood $version"
-  new=$(mktemp -d)
-  trap 'rm -rf "$new"' EXIT
-  curl --compressed -fsSLo "$new/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz"
-  echo "$sha256  $new/blood.tar.gz" | sha256sum -c
-  rm -rf "$home.new"
-  mkdir -p "$home.new"
-  tar xzf "$new/blood.tar.gz" -C "$home.new"
-  mv "$home.new" "$home"
-fi
+sha256=cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
 mkdir -p "$HOME/.local/bin"
-ln -sfn "$home/blood" "$HOME/.local/bin/blood"
+# Workflows have it already, from Blood's own action. `local` keeps another version from answering as the pinned one.
+if [[ "$(BLOOD_TOOLCHAIN=local blood --version 2> /dev/null)" != "blood $version "* ]]; then
+  home="$HOME/.local/share/blood-$version"
+  if ! [ -x "$home/blood" ]; then
+    step "Blood $version"
+    new=$(mktemp -d)
+    trap 'rm -rf "$new"' EXIT
+    curl --compressed -fsSLo "$new/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz"
+    echo "$sha256  $new/blood.tar.gz" | sha256sum -c
+    rm -rf "$home.new"
+    mkdir -p "$home.new"
+    tar xzf "$new/blood.tar.gz" -C "$home.new"
+    mv "$home.new" "$home"
+  fi
+  ln -sfn "$home/blood" "$HOME/.local/bin/blood"
+fi
 grep -qs 'HOME/.local/bin' "$HOME/.profile" || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.profile"
 export PATH="$HOME/.local/bin:$PATH"
 
