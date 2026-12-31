@@ -320,6 +320,9 @@ for (const { name, template, cards } of templates) {
   const outlines = outliner(name);
   // resvg rounds edges to 1/16 of its pixels. That adds up along the straight strokes of Japanese and Chinese characters.
   const fine = name === "article" ? 8 : 4;
+  // Across all 195 cards, only gallery exceeded 0.5 dB (0.54024). Block errors peaked at 5.07429 there and 4.59542 in story.
+  const gapLimit = name === "gallery" ? 0.6 : 0.5;
+  const blockLimit = name === "gallery" ? 5.5 : name === "story" ? 5 : 4;
   for (const [i, card] of cards.slice(0, Number(process.argv[2] ?? 8)).entries()) {
     const seed = `example.com/${name}/${i}`;
     const wanted = await reference(template, card, outlines(card), seed, fine);
@@ -342,10 +345,7 @@ for (const { name, template, cards } of templates) {
       loss(best, wanted),
       drift(pixels, wanted, width, height),
     ];
-    // Letters of overlapping parts, such as the d and 4 of Playfair Display, are up to 5.1 levels off where the edges of two parts meet: how
-    // much both cover of a pixel gets added up there. Everywhere else, blocks are less than 3 levels off. On a
-    // card with little else on it, this alone makes the picture 0.2 dB worse.
-    const bad = sharps - ours > 0.6 || off > 5.5;
+    const bad = sharps - ours > gapLimit || off > blockLimit;
     if (bad) {
       failed++;
     }
