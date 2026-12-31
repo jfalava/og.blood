@@ -1,0 +1,106 @@
+namespace og.card
+
+/// A tag followed by little-endian doubles. Unlike RGBA, a drawing always has an odd length.
+priv fn decorate(field: [u8], w: u64, h: u64) -> Vec<u8> {
+    let a: Vec<f64> = []
+    for i in 0..field.len() / 8 { a.push(std.f64.from_bits(std.bytes.load_u64_le(field, 1 + i * 8))) }
+    let out = Vec.filled<u8>(w * h * 4, 0)
+    match field[0] {
+        1 => rectangle(mut out, w, h, a)
+        2 => bands(mut out, w, h, a)
+        _ => discs(mut out, w, h, a)
+    }
+    out
+}
+
+priv fn coverage(x: f64) -> f64 { std.num.clamp(x, 0.0, 1.0) }
+
+/// Approximate the normal CDF with a logistic curve. The shadow separates into two blurred intervals.
+priv fn passed(distance: f64, blur: f64) -> f64 { 1.0 / (1.0 + std.f64.exp(-1.702 * (distance / blur))) }
+
+priv fn interval(at: f64, half: f64, blur: f64) -> f64 { passed(at + half, blur) - passed(at - half, blur) }
+
+priv fn rectangle(mut out: [u8], w: u64, h: u64, a: [f64]) {
+    let (hw, hh, r) = (a[2] / 2.0, a[3] / 2.0, a[4])
+    let (cx, cy) = (a[0] + hw, a[1] + hh)
+    let (opacity, color) = (a[5], a[6..9])
+    let (strength, offset_x, offset_y, blur) = (a[9], a[10], a[11], a[12])
+    let shadow = Vec.filled<f64>(w, 0.0)
+    let edge = Vec.filled<f64>(w, 0.0)
+    for x in 0..w {
+        let dx = x.to_f64() + 0.5 - cx
+        edge[x] = std.f64.abs(dx) - (hw - r)
+        if strength > 0.0 { shadow[x] = strength * interval(dx - offset_x, hw, blur) }
+    }
+    for y in 0..h {
+        let dy = y.to_f64() + 0.5 - cy
+        let row = if strength > 0.0 { interval(dy - offset_y, hh, blur) } else { 0.0 }
+        let ay = std.f64.abs(dy) - (hh - r)
+        for x in 0..w {
+            let ax = edge[x]
+            let at = (y * w + x) * 4
+            if ax >= r + 0.5 || ay >= r + 0.5 {
+                out[at + 3] = (255.0 * (shadow[x] * row) + 0.5).to_u8()
+                continue
+            }
+            let d = if ax > 0.0 && ay > 0.0 { std.f64.sqrt(ax * ax + ay * ay) } else { std.f64.max(ax, ay) }
+            let fill = opacity * coverage(0.5 - (d - r))
+            let alpha = fill + shadow[x] * row * (1.0 - fill)
+            if fill > 0.0 {
+                for c in 0..3 { out[at + c] = (color[c] * fill / alpha + 0.5).to_u8() }
+            }
+            out[at + 3] = (255.0 * alpha + 0.5).to_u8()
+        }
+    }
+}
+
+priv fn bands(mut out: [u8], w: u64, h: u64, a: [f64]) {
+    let (period, radius, light) = (a[0].to_u64(), a[1], a[2])
+    let count = (a.len() - 3) / 3
+    let width = w.to_f64() / count.to_f64()
+    let step = period.to_f64()
+    for y in 0..std.num.min(period, h) {
+        let dy = y.to_f64() + 0.5 - step / 2.0
+        for x in 0..w {
+            let i = std.num.min((x.to_f64() / width).to_u64(), count - 1)
+            let local = x.to_f64() + 0.5 - i.to_f64() * width
+            let dx = local - std.f64.floor(local / step) * step - step / 2.0
+            let mix = light * coverage((radius - std.f64.sqrt(dx * dx + dy * dy)) * 2.0)
+            let at = (y * w + x) * 4
+            for c in 0..3 {
+                let channel = a[3 + i * 3 + c]
+                out[at + c] = (channel + (255.0 - channel) * mix + 0.5).to_u8()
+            }
+            out[at + 3] = 255
+        }
+    }
+    let n = period * w * 4
+    while n < out.len() {
+        let size = std.num.min(n, out.len() - n)
+        std.slice.copy_within<u8>(mut out, n, 0, size)
+        n += size
+    }
+}
+
+priv fn discs(mut out: [u8], w: u64, h: u64, a: [f64]) {
+    for i in 0..a.len() / 6 {
+        let p = i * 6
+        let (cx, cy, reach) = (a[p], a[p + 1], a[p + 2] + 0.5)
+        let left = std.f64.max(0.0, cx - reach).to_u64()
+        let right = std.f64.min(w.to_f64(), std.f64.max(0.0, cx + reach + 1.0)).to_u64()
+        let top = std.f64.max(0.0, cy - reach).to_u64()
+        let bottom = std.f64.min(h.to_f64(), std.f64.max(0.0, cy + reach + 1.0)).to_u64()
+        for y in top..bottom {
+            let dy = y.to_f64() + 0.5 - cy
+            for x in left..right {
+                let dx = x.to_f64() + 0.5 - cx
+                let alpha = (255.0 * coverage(reach - std.f64.sqrt(dx * dx + dy * dy)) + 0.5).to_u8()
+                let at = (y * w + x) * 4
+                if alpha > out[at + 3] {
+                    for c in 0..3 { out[at + c] = a[p + 3 + c].to_u8() }
+                    out[at + 3] = alpha
+                }
+            }
+        }
+    }
+}

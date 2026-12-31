@@ -25,11 +25,49 @@ const FLAWS = [
 /** WebAssembly never gives memory back, so an instance that a card with a large picture left with more than this isn't used again. */
 const KEEP = 16 * 1024 * 1024;
 
-/**
- * Like `Draw`, with the files of the pictures too, by their names in the template. One that is empty or missing isn't drawn.
- */
+/** Drawn in picture-local pixels. Colors are #rrggbb and opacities are from 0 to 1. */
+export type Decoration =
+  | {
+      readonly kind: "rect";
+      /** Centered unless left or top is given. */
+      readonly width: number;
+      readonly height: number;
+      readonly left?: number;
+      readonly top?: number;
+      readonly radius?: number;
+      readonly color: string;
+      readonly opacity?: number;
+      /** Soft black shadow of the bounding box. */
+      readonly shadow?: {
+        readonly x?: number;
+        readonly y?: number;
+        readonly blur: number;
+        readonly opacity: number;
+      };
+    }
+  | {
+      readonly kind: "bands";
+      readonly colors: readonly string[];
+      readonly dots?: {
+        readonly period: number;
+        readonly radius: number;
+        readonly opacity: number;
+      };
+    }
+  | {
+      readonly kind: "discs";
+      /** Greatest coverage wins, with the earlier disc winning a tie. */
+      readonly discs: readonly {
+        readonly x: number;
+        readonly y: number;
+        readonly radius: number;
+        readonly color: string;
+      }[];
+    };
+
+/** Like `Draw`, with picture files or drawings too, by their names in the template. */
 export type DrawPictures = (
-  card: Record<string, string | BufferSource | undefined>,
+  card: Record<string, string | BufferSource | Decoration | undefined>,
   seed?: string,
   fonts?: Record<string, BufferSource | undefined>,
 ) => Uint8Array<ArrayBuffer>;

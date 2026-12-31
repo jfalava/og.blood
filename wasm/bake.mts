@@ -1,7 +1,7 @@
 // Makes a template: the one file that has everything about a card but what it says. For Node.js and Bun, when a site or package is built.
 // The part of a card that never changes is drawn ahead of time, in the shape og/art.blood reads: blocks without a mesh behind them as
 // finished JPEG, the others as what they do to the mesh, and Huffman tables that suit the template's cards.
-import { nth } from "./draw.mts";
+import { nth, rgb } from "./draw.mts";
 import type { Contents, Item } from "./draw.mts";
 import { loadTemplate } from "./node-pictures.mts";
 
@@ -482,13 +482,6 @@ const pack = (name: string, entry: number, sections: ArrayBufferView[]) => {
     size += padded(bytes.length);
   });
   return Buffer.concat(file);
-};
-
-const rgb = (hex: string) => {
-  if (!/^#[\da-f]{6}$/iu.test(hex)) {
-    throw new Error(`og: ${hex} isn't a color such as #1b1924`);
-  }
-  return [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
 };
 
 /** Three boxes of width 1 after one another, at a distance from their middle. */

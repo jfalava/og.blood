@@ -7,7 +7,9 @@ pub fn Template.draw(template: Template, card: Card) -> Vec<u8> {
     for i in template.pictures {
         let .Picture(frame) = template.items[i] else { continue }
         if taken[i].empty { continue }
-        ink.add_picture(card.fields[i].clone(), frame.width, frame.height, taken[i].left.to_i64(), taken[i].top.to_i64(), frame.radius)
+        let field = card.fields[i]
+        let pixels = if field.len() % 4 == 0 { field.clone() } else { decorate(field, frame.width, frame.height) }
+        ink.add_picture(move pixels, frame.width, frame.height, taken[i].left.to_i64(), taken[i].top.to_i64(), frame.radius)
     }
     for i in 0..glyphs.len() {
         let .Text(spot) = template.items[i] else { continue }

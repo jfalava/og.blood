@@ -1,5 +1,85 @@
 // Of only types, this ends up in the published draw.d.mts as it is here, where the file is picture.mjs.
-import type { DrawPictures, Reader, Size } from "./picture.mjs";
+import type { Decoration, DrawPictures, Reader, Size } from "./picture.mjs";
+
+export const rgb = (hex: string) => {
+  if (!/^#[\da-f]{6}$/iu.test(hex)) {
+    throw new Error(`og: ${hex} isn't a color such as #1b1924`);
+  }
+  return [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+};
+
+/** card/decoration.blood reads a one-byte tag followed by doubles, never a whole number of RGBA pixels. */
+const decoration = (name: string, shape: Decoration, size: Size) => {
+  if (size.blur || size.rows) {
+    throw new Error(`og: ${name} needs a file for blur or pixelation`);
+  }
+  const invalid = new Error(`og: invalid decoration for ${name}`);
+  const opacity = (value: number) => {
+    if (!(value >= 0 && value <= 1)) {
+      throw invalid;
+    }
+    return value;
+  };
+  const pack = (tag: number, values: number[]) => {
+    const bytes = new Uint8Array(1 + values.length * 8);
+    bytes[0] = tag;
+    const view = new DataView(bytes.buffer);
+    values.forEach((value, i) => {
+      if (!Number.isFinite(value) || Math.abs(value) > 0xff_ff_ff_ff) {
+        throw invalid;
+      }
+      view.setFloat64(1 + i * 8, value, true);
+    });
+    return bytes;
+  };
+  switch (shape.kind) {
+    case "rect": {
+      const { width, height, radius = 0, shadow } = shape;
+      if (width <= 0 || height <= 0 || radius < 0 || (shadow && !(shadow.blur > 0))) {
+        throw invalid;
+      }
+      return pack(1, [
+        shape.left ?? (size.width - width) / 2,
+        shape.top ?? (size.height - height) / 2,
+        width,
+        height,
+        Math.min(radius, width / 2, height / 2),
+        opacity(shape.opacity ?? 1),
+        ...rgb(shape.color),
+        opacity(shadow?.opacity ?? 0),
+        shadow?.x ?? 0,
+        shadow?.y ?? 0,
+        shadow?.blur ?? 1,
+      ]);
+    }
+    case "bands": {
+      const { dots } = shape;
+      const colors = shape.colors.flatMap(rgb);
+      if (
+        !colors.length ||
+        (dots && (!Number.isInteger(dots.period) || dots.period < 1 || dots.radius <= 0))
+      ) {
+        throw invalid;
+      }
+      return pack(2, [
+        dots?.period ?? 1,
+        dots?.radius ?? 0,
+        opacity(dots?.opacity ?? 0),
+        ...colors,
+      ]);
+    }
+    case "discs":
+      return pack(
+        3,
+        shape.discs.flatMap(({ x, y, radius, color }) => {
+          if (radius <= 0) {
+            throw invalid;
+          }
+          return [x, y, radius, ...rgb(color)];
+        }),
+      );
+  }
+};
 
 /** What every module of og.blood exports. */
 export interface Module extends WebAssembly.Exports {
@@ -175,7 +255,10 @@ export const load = (
       }
       if (picture && pictures) {
         if (typeof field === "string") {
-          throw new Error(`og: ${name} has to be the bytes of a picture`);
+          throw new Error(`og: ${name} has to be the bytes of a picture or a decoration`);
+        }
+        if ("kind" in field) {
+          return decoration(name, field, picture);
         }
         return pictures.read(name, bytesOf(field), picture);
       }

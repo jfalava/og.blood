@@ -485,6 +485,97 @@ for (const [label, file] of Object.entries(small)) {
   );
 }
 const renderer = new WebAssembly.Module(readFileSync(new URL("../wasm/og.wasm", import.meta.url)));
+// Compare a drawing with independently specified pixels through layout, compositing and JPEG.
+const decorate = load(
+  renderer,
+  bake({
+    width: 16,
+    height: 8,
+    art: new Uint8Array(16 * 8 * 4).fill(255),
+    fonts: {},
+    texts: {},
+    pictures: {
+      bands: { left: 0, top: 0, width: 6, height: 5 },
+      box: { left: 6, top: 1, width: 5, height: 5 },
+      dots: { left: 11, top: 2, width: 3, height: 1 },
+    },
+  }),
+  reader(module),
+);
+const png = async (width: number, pixels: number[][]) =>
+  Uint8Array.from(
+    await sharp(Buffer.from(pixels.flat()), {
+      raw: { width, height: pixels.length / width, channels: 4 },
+    })
+      .png()
+      .toBuffer(),
+  );
+const red = [255, 0, 0, 255];
+const blue = [0, 0, 255, 255];
+const white = [255, 255, 255, 255];
+const row = [red, red, red, blue, blue, blue];
+const dotted = [red, white, red, blue, white, blue];
+const black = (alpha: number) => [0, 0, 0, alpha];
+// A 3 by 3 white square with rounded corners and a black shadow one pixel below.
+const upper = [248, 248, 248, 208];
+const lower = [237, 237, 237, 218];
+const files = decorate({
+  bands: await png(6, [...row, ...dotted, ...row, ...row, ...dotted]),
+  box: await png(5, [
+    black(3),
+    black(6),
+    black(8),
+    black(6),
+    black(3),
+    black(11),
+    upper,
+    white,
+    upper,
+    black(11),
+    black(26),
+    white,
+    white,
+    white,
+    black(26),
+    black(32),
+    lower,
+    white,
+    lower,
+    black(32),
+    black(26),
+    black(60),
+    black(75),
+    black(60),
+    black(26),
+  ]),
+  dots: await png(3, [red, red, blue]),
+});
+const shapes = decorate({
+  bands: {
+    kind: "bands",
+    colors: ["#ff0000", "#0000ff"],
+    dots: { period: 3, radius: 0.5, opacity: 1 },
+  },
+  box: {
+    kind: "rect",
+    width: 3,
+    height: 3,
+    radius: 1,
+    color: "#ffffff",
+    shadow: { y: 1, blur: 1, opacity: 0.5 },
+  },
+  dots: {
+    kind: "discs",
+    discs: [
+      { x: 0.5, y: 0.5, radius: 1.75, color: "#ff0000" },
+      { x: 2.5, y: 0.5, radius: 1.5, color: "#0000ff" },
+    ],
+  },
+});
+report(
+  Buffer.from(files).equals(shapes),
+  "Dotted bands, rounded shadow and overlapping discs match PNGs",
+);
 const place = (i: number) => ({ left: i * 171, top: 0, width: 171, height: 300 });
 const template = bake({
   width: 1200,

@@ -4,7 +4,7 @@ namespace og.card
 pub struct Card {
     /// What the mesh depends on.
     pub seed: str
-    /// For every item of the template a text in UTF-8, or the pixels of a picture as RGBA in the size of its frame.
+    /// Each item is UTF-8 text, frame-sized RGBA or a drawing from wasm/draw.mts.
     pub fields: Vec<Vec<u8>>
 }
 

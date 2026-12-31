@@ -132,6 +132,18 @@ draw({ title: "What the tide left behind", author: "Ana Ruiz", avatar: await ava
 
 Pictures go over the art and under all texts, and each over those before it in `pictures`. A picture that is empty or missing on a card takes no room, and `draw` throws an error that says what is wrong with one that it can't read.
 
+Instead of a file, pass a `Decoration` from `@jfalava/og/pictures` to draw directly in a picture's place. For example, with three places named `strip`, `box` and `markers`:
+
+```js
+draw({
+  strip: { kind: "bands", colors: ["#166534", "#2563eb"], dots: { period: 22, radius: 3, opacity: 0.28 } },
+  box: { kind: "rect", width: 450, height: 130, radius: 14, color: "#ffffff", shadow: { y: 10, blur: 15, opacity: 0.18 } },
+  markers: { kind: "discs", discs: [{ x: 5.5, y: 5.5, radius: 5.5, color: "#2563eb" }] },
+});
+```
+
+Coordinates are in px from the place's top left. A rectangle is centered unless you set `left` or `top`. Its optional `opacity` defaults to 1. Leave room for the soft black shadow of its bounding box: the place clips everything it draws. Bands divide the width equally. Omit `dots` for solid colors, or give a positive whole-pixel period for white dots that restart in each band. Where discs overlap, the one covering more of the pixel wins, with ties going to the first. Use six-digit hex colors and opacities from 0 to 1. Places with `blur` or `pixelate` require files.
+
 A card can't turn `blur` or `pixelate` off, so bake one template for cards that show a picture and another for those that hide it. Cells leave the outlines of what they hide: a face of 21 rows is still a face. A strong blur hides more.
 
 What goes over the pictures but under the texts, such as a shadow, a logo or an edge with a shape, is the `overlay` of the template. It is the same on every card, so cards don't pass it, and it takes hardly any time:
