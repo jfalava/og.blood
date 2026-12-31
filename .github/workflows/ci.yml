@@ -47,7 +47,6 @@ jobs:
               - "!LICENSE*"
               - "!.zed/**"
               - "!.vscode/**"
-              - "!.github/dependabot.yml"
 
   check:
     needs: changes

@@ -5,6 +5,9 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 step() { echo "[$SECONDS s] $*"; }
 
+new=$(mktemp -d)
+trap 'rm -rf "$new"' EXIT
+
 version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
 # Of the archive for that version. Change both together.
 sha256=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
@@ -14,8 +17,6 @@ if [[ "$(BLOOD_TOOLCHAIN=local blood --version 2> /dev/null)" != "blood $version
   home="$HOME/.local/share/blood-$version"
   if ! [ -x "$home/blood" ]; then
     step "Blood $version"
-    new=$(mktemp -d)
-    trap 'rm -rf "$new"' EXIT
     curl --compressed -fsSLo "$new/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz"
     echo "$sha256  $new/blood.tar.gz" | sha256sum -c
     rm -rf "$home.new"
@@ -40,9 +41,14 @@ fi
 
 # The Bun that package.json pins. ~/.local/bin comes before the orb's own Bun.
 bun=$(jq -r '.packageManager | ltrimstr("bun@")' package.json)
+# Update the @oven/bun-linux-x64 archive digest together with packageManager.
+bun_sha256=ad27ca7de655a39872dbc6827bb41cd1bdc321eeeacb6d84861d28908784f7b6
 if [ "$("$HOME/.local/bin/bun" --version 2> /dev/null)" != "$bun" ]; then
   step "Bun $bun"
-  curl -fsSL --compressed https://bun.sh/install | BUN_INSTALL="$HOME/.local" bash -s "bun-v$bun"
+  curl --compressed -fsSLo "$new/bun.tgz" "https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-$bun.tgz"
+  echo "$bun_sha256  $new/bun.tgz" | sha256sum -c
+  tar xzf "$new/bun.tgz" -C "$new" package/bin/bun
+  install -m 755 "$new/package/bin/bun" "$HOME/.local/bin/bun"
 fi
 
 step "npm packages"

@@ -74,7 +74,9 @@ jobs:
       - run: npm install --global npm@11.15.0
       - name: Publish, unless this version is there
         run: |
-          status=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@jfalava%2fog/${GITHUB_REF_NAME#v}")
-          if [ "$status" != 200 ]; then
-            npm publish ./package/*.tgz --provenance --access public --ignore-scripts
-          fi
+          status=$(curl -sS -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@jfalava%2fog/${GITHUB_REF_NAME#v}")
+          case "$status" in
+            200) echo "$GITHUB_REF_NAME is already published" ;;
+            404) npm publish ./package/*.tgz --provenance --access public --ignore-scripts ;;
+            *) echo "npm registry lookup failed: HTTP $status" >&2; exit 1 ;;
+          esac
