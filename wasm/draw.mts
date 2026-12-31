@@ -123,6 +123,10 @@ const start = (module: WebAssembly.Module, file: Uint8Array) => {
       return;
     }
     const bytes = bytesOf(font ?? new Uint8Array());
+    // Only an omitted font may use og_font's zero-length removal signal.
+    if (font !== undefined && bytes.length === 0) {
+      throw new Error(`og: the font ${name} isn't a TrueType font that can be read`);
+    }
     const at = alloc(bytes.length);
     new Uint8Array(wasm.memory.buffer).set(bytes, at);
     const known = wasm.og_font(handle, which, at, bytes.length);

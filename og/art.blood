@@ -45,19 +45,56 @@ pub struct Art {
 priv const STILL: u32 = 0
 priv const SMOOTH: u32 = 1
 
-pub fn Art.parse(move bytes: Vec<u8>) -> Art fails { Error } {
+pub fn Art.parse(move bytes: Vec<u8>, mesh: Mesh) -> Art fails { Error } {
     if bytes.len() < 96 || !bytes[0..15].eq(b"og.blood art 3\n") { fail Error.Malformed }
     // First come the quantizers, 64 of luma and 64 of chroma, and Huffman tables for DC and AC of luma, then of chroma.
     let at = [0u64; 19]
     for i in 0..19 { at[i] = std.bytes.load_u32_le(bytes, 16 + i * 4).to_u64() }
-    if bytes.len() < at[5] + 16 { fail Error.Malformed }
+    for i in 0..18 { if at[i] > at[i + 1] { fail Error.Malformed } }
+    if at[0] < 96 || at[18] > bytes.len() || at[0] + 128 > at[1] || at[5] + 16 > at[6] { fail Error.Malformed }
+    for table in 1..5 {
+        let symbols: u64 = if table % 2 == 1 { 12 } else { 162 }
+        if at[table] + 16 + symbols > at[table + 1] { fail Error.Malformed }
+        let total: u64 = 0
+        for i in 0..16 { total += bytes[at[table] + i].to_u64() }
+        if total != symbols { fail Error.Malformed }
+    }
     let width = std.bytes.load_u32_le(bytes, at[5]).to_u64()
     let height = std.bytes.load_u32_le(bytes, at[5] + 4).to_u64()
     let smooth = std.bytes.load_u32_le(bytes, at[5] + 8).to_u64()
     let covers = std.bytes.load_u32_le(bytes, at[5] + 12).to_u64()
-    if width == 0 || height == 0 || bytes.len() < at[18] + covers * 256 { fail Error.Malformed }
+    if width == 0 || height == 0 || width > 65535 || height > 65535 || bytes.len() < at[18] + covers * 256 { fail Error.Malformed }
+    let wide = (width + 7) / 8
+    let tall = (height + 7) / 8
+    let blocks = wide * tall
+    if at[6] + blocks * 4 > at[7] || at[17] + blocks * 4 > at[18] || mesh.left + mesh.wide > wide || mesh.top + mesh.tall > tall { fail Error.Malformed }
+    // Still runs are copied in order. Each kind numbers its blocks independently, starting at zero.
+    let counts = [0u64; 3]
+    for i in 0..blocks {
+        let block = std.bytes.load_u32_le(bytes, at[6] + i * 4)
+        let kind = block >> 30
+        if kind > 2 || (block & 0x3fff_ffff).to_u64() != counts[kind] { fail Error.Malformed }
+        counts[kind] += 1
+        if kind != STILL && (i % wide < mesh.left || i % wide >= mesh.left + mesh.wide || i / wide < mesh.top || i / wide >= mesh.top + mesh.tall) { fail Error.Malformed }
+        if std.bytes.load_u32_le(bytes, at[17] + i * 4).to_u64() > covers { fail Error.Malformed }
+    }
+    let still = counts[0]
+    let mixed = counts[2]
+    let shown = smooth + mixed
+    if counts[1] != smooth || at[7] + still * 6 > at[8] || at[8] + (still * 3 + 1) * 4 > at[9] || at[10] + still * 4 > at[11] { fail Error.Malformed }
+    if at[12] + shown * 64 > at[13] || at[13] + shown * 64 > at[14] || at[14] + mixed * 128 > at[15] || at[15] + smooth * 256 > at[16] || at[16] + smooth * 8 > at[17] { fail Error.Malformed }
+    for i in 0..still {
+        if at[11] + std.bytes.load_u32_le(bytes, at[10] + i * 4).to_u64() + 192 > at[12] { fail Error.Malformed }
+    }
+    // copy_bits reads a whole word even at the last bit.
+    let previous: u64 = 0
+    for i in 0..still * 3 + 1 {
+        let bit = std.bytes.load_u32_le(bytes, at[8] + i * 4).to_u64()
+        if bit < previous || bit - previous > 64 * 27 || at[9] + bit / 8 + 8 > at[10] { fail Error.Malformed }
+        previous = bit
+    }
     Art {
-        width, height, wide: (width + 7) / 8, tall: (height + 7) / 8, smooth
+        width, height, wide, tall, smooth
         header: jpeg_header(bytes, at, width, height)
         scales: [dct_scales(bytes[at[0]..at[0] + 64]), dct_scales(bytes[at[0] + 64..at[0] + 128])]
         firsts: [first_steps(bytes, at[0]), first_steps(bytes, at[0] + 64)]

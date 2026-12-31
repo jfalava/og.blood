@@ -60,47 +60,60 @@ priv fn i16_at(bytes: [u8], at: u64) -> i32 { std.bytes.load_u16_be(bytes, at).t
 @inline
 priv fn u32_at(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_be(bytes, at).to_u64() }
 
-priv fn find_table(bytes: [u8], tag: [u8; 4]) -> u64 fails { Error } {
+priv fn find_table(bytes: [u8], tag: [u8; 4], minimum: u64) -> (u64, u64) fails { Error } {
     for i in 0..u16_at(bytes, 4) {
         let at = 12 + i * 16
         if bytes[at..at + 4].eq(tag) {
             let start = u32_at(bytes, at + 8)
-            if start + u32_at(bytes, at + 12) > bytes.len() { fail Error.Malformed }
-            return start
+            let size = u32_at(bytes, at + 12)
+            if size < minimum || start + size > bytes.len() { fail Error.Malformed }
+            return (start, start + size)
         }
     }
     fail Error.Malformed
 }
 
-/// Reads a font file. A file that lies about its own offsets traps, here or when its text is shaped.
+/// Reads a font file. Shaping and outlines still assume well-formed OpenType rules and glyph data.
 pub fn Font.parse(move bytes: Vec<u8>) -> Font fails { Error } {
     if bytes.len() < 12 || u32_at(bytes, 0) != 0x0001_0000 || bytes.len() < 12 + u16_at(bytes, 4) * 16 { fail Error.Malformed }
-    let head = find_table(bytes, b"head")?
-    let hhea = find_table(bytes, b"hhea")?
-    let cmap = find_table(bytes, b"cmap")?
-    let glyphs = character_map(bytes, cmap)?
-    let kern = find_table(bytes, b"kern") ?? 0
-    let gdef = find_table(bytes, b"GDEF") ?? 0
+    let (head, _) = find_table(bytes, b"head", 54)?
+    let (hhea, _) = find_table(bytes, b"hhea", 36)?
+    let (maxp, _) = find_table(bytes, b"maxp", 6)?
+    let count = u16_at(bytes, maxp + 4)
+    let advances = u16_at(bytes, hhea + 34)
+    let format = u16_at(bytes, head + 50)
+    if advances == 0 || advances > count || format > 1 { fail Error.Malformed }
+    let (hmtx, _) = find_table(bytes, b"hmtx", (count + advances) * 2)?
+    let (loca, _) = find_table(bytes, b"loca", (count + 1) * (format + 1) * 2)?
+    let (glyf, end) = find_table(bytes, b"glyf", 0)?
+    let previous: u64 = 0
+    for i in 0..count + 1 {
+        let offset = if format == 1 { u32_at(bytes, loca + i * 4) } else { u16_at(bytes, loca + i * 2) * 2 }
+        if offset < previous || glyf + offset > end || (offset != previous && offset < previous + 10) { fail Error.Malformed }
+        previous = offset
+    }
+    let (cmap, limit) = find_table(bytes, b"cmap", 4)?
+    let (glyphs, high) = character_map(bytes, cmap, limit, count)?
+    let (kern, _) = find_table(bytes, b"kern", 4) ?? (0, 0)
+    let (gdef, gdef_end) = find_table(bytes, b"GDEF", 12) ?? (0, 0)
+    let (gsub, _) = find_table(bytes, b"GSUB", 10) ?? (0, 0)
+    let (gpos, _) = find_table(bytes, b"GPOS", 10) ?? (0, 0)
+    if gdef > 0 && u16_at(bytes, gdef + 2) >= 2 && gdef + 14 > gdef_end { fail Error.Malformed }
     let font = Font {
-        glyphs
-        glyf: find_table(bytes, b"glyf")?
-        loca: find_table(bytes, b"loca")?
-        long_loca: u16_at(bytes, head + 50) == 1
-        hmtx: find_table(bytes, b"hmtx")?
-        advances: u16_at(bytes, hhea + 34)
+        glyphs, glyf, loca, long_loca: format == 1, hmtx, advances
         classes: if gdef > 0 && u16_at(bytes, gdef + 4) > 0 { gdef + u16_at(bytes, gdef + 4) } else { 0 }
         mark_classes: if gdef > 0 && u16_at(bytes, gdef + 10) > 0 { gdef + u16_at(bytes, gdef + 10) } else { 0 }
         mark_sets: if gdef > 0 && u16_at(bytes, gdef + 2) >= 2 && u16_at(bytes, gdef + 12) > 0 { gdef + u16_at(bytes, gdef + 12) } else { 0 }
-        substitutions: all_rules(bytes, find_table(bytes, b"GSUB") ?? 0, false)
-        positions: all_rules(bytes, find_table(bytes, b"GPOS") ?? 0, true)
+        substitutions: all_rules(bytes, gsub, false)
+        positions: all_rules(bytes, gpos, true)
         kern: if kern > 0 && u16_at(bytes, kern) == 0 { kern } else { 0 }
-        high: high_characters(bytes, cmap)
+        high
         units: u16_at(bytes, head + 18).to_f64()
         ascent: i16_at(bytes, hhea + 4).to_f64()
         descent: -i16_at(bytes, hhea + 6).to_f64()
         bytes: move bytes
     }
-    if font.units == 0.0 || font.advances == 0 { fail Error.Malformed }
+    if font.units == 0.0 { fail Error.Malformed }
     font
 }
 
@@ -112,37 +125,58 @@ pub fn Font.empty() -> Font {
     }
 }
 
-/// The glyph of every character up to U+FFFF, from a `cmap` table of format 4.
-priv fn character_map(bytes: [u8], cmap: u64) -> Vec<u16> fails { Error } {
-    let at = for i in 0..u16_at(bytes, cmap + 2) {
+/// The first Unicode format 4 map, and the format 12 ranges used for higher characters, if present.
+priv fn character_map(bytes: [u8], cmap: u64, limit: u64, count: u64) -> (Vec<u16>, u64) fails { Error } {
+    let records = u16_at(bytes, cmap + 2)
+    let tables = cmap + 4 + records * 8
+    if tables > limit { fail Error.Malformed }
+    let at: u64 = 0
+    let high: u64 = 0
+    for i in 0..records {
         let record = cmap + 4 + i * 8
         let start = cmap + u32_at(bytes, record + 4)
+        if start < tables || start + 2 > limit { fail Error.Malformed }
+        let format = u16_at(bytes, start)
         // Unicode's own platform, or Windows with its Unicode encoding.
-        if (u16_at(bytes, record) == 0 || (u16_at(bytes, record) == 3 && u16_at(bytes, record + 2) == 1)) && u16_at(bytes, start) == 4 { break start }
-    } else { fail Error.Malformed }
-    let glyphs = Vec.filled<u16>(65536, 0)
+        if at == 0 && format == 4 && (u16_at(bytes, record) == 0 || (u16_at(bytes, record) == 3 && u16_at(bytes, record + 2) == 1)) { at = start }
+        if high == 0 && format == 12 { high = start }
+    }
+    if high != 0 {
+        if high + 16 > limit { fail Error.Malformed }
+        let groups = u32_at(bytes, high + 12)
+        let length = u32_at(bytes, high + 4)
+        if length < 16 + groups * 12 || high + length > limit { fail Error.Malformed }
+        for i in 0..groups {
+            let group = high + 16 + i * 12
+            let first = u32_at(bytes, group)
+            let last = u32_at(bytes, group + 4)
+            if first > last || u32_at(bytes, group + 8) + last - first >= count { fail Error.Malformed }
+        }
+    }
+    if at == 0 || at + 16 > limit { fail Error.Malformed }
+    let end = at + u16_at(bytes, at + 2)
     let segments = u16_at(bytes, at + 6) / 2
+    if segments == 0 || u16_at(bytes, at + 6) % 2 != 0 || at + 16 + segments * 8 > end || end > limit { fail Error.Malformed }
+    let glyphs = Vec.filled<u16>(65536, 0)
     let starts = at + 16 + segments * 2
     for i in 0..segments {
         let first = u16_at(bytes, starts + i * 2)
+        let last = u16_at(bytes, at + 14 + i * 2)
+        if first > last || (i > 0 && first <= u16_at(bytes, at + 12 + i * 2)) { fail Error.Malformed }
         let delta = u16_at(bytes, starts + (segments + i) * 2)
         let range_at = starts + (segments * 2 + i) * 2
         let range = u16_at(bytes, range_at)
-        for code in first..u16_at(bytes, at + 14 + i * 2) + 1 {
+        if range != 0 && (range % 2 != 0 || range_at + range + (last - first + 1) * 2 > end) { fail Error.Malformed }
+        for code in first..last + 1 {
             let raw = if range == 0 { code } else { u16_at(bytes, range_at + range + (code - first) * 2) }
-            if code < 65535 && (range == 0 || raw > 0) { glyphs[code] = (raw + delta).to_u16() }
+            if code < 65535 && (range == 0 || raw > 0) {
+                let glyph = (raw + delta).to_u16()
+                if glyph.to_u64() >= count { fail Error.Malformed }
+                glyphs[code] = glyph
+            }
         }
     }
-    glyphs
-}
-
-/// Where a `cmap` table has ranges of all characters, which is format 12, or 0.
-priv fn high_characters(bytes: [u8], cmap: u64) -> u64 {
-    for i in 0..u16_at(bytes, cmap + 2) {
-        let at = cmap + u32_at(bytes, cmap + 4 + i * 8 + 4)
-        if u16_at(bytes, at) == 12 { return at }
-    }
-    0
+    (move glyphs, high)
 }
 
 priv fn all_rules(bytes: [u8], table: u64, moves: bool) -> Vec<Rules> {

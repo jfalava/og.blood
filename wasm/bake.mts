@@ -496,6 +496,12 @@ const curve = (t: number) => (t < 0.5 ? 0.75 - t * t : Math.max(1.5 - t, 0) ** 2
 
 /** The mesh and its circles, in the order card/template.blood reads them. */
 const meshNumbers = (mesh: Mesh | undefined, blocks: Block[]) => {
+  if (mesh) {
+    const [base, span] = mesh.opacity;
+    if (!(base >= 0 && base <= 1 && base + span >= 0 && base + span <= 1)) {
+      throw new Error("og: a mesh needs an opacity from 0 to 1 at both ends");
+    }
+  }
   const shown = blocks.filter(({ kind }) => kind !== STILL);
   if (!mesh || shown.length === 0) {
     if (shown.length > 0) {
@@ -689,6 +695,9 @@ const textNumbers = (
   }
   if (lines !== undefined && !(Number.isInteger(lines) && lines > 0)) {
     fail("needs a whole number of lines");
+  }
+  if (!(opacity >= 0 && opacity <= 1)) {
+    fail("needs an opacity from 0 to 1");
   }
   const sizes = [size].flat();
   if (sizes.length === 0 || !sizes.every((size) => size > 0)) {

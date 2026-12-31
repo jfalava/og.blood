@@ -2,6 +2,7 @@
 // a character with a mirrored part.
 //   node check/fonts.ts
 // oxlint-disable no-console -- the results go to whoever runs this
+import { throws } from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import sharp from "sharp";
@@ -17,7 +18,8 @@ const { template, cards } = nth(
 );
 const { ja: japanese, zh: chinese, ...fonts } = template.fonts;
 const [ja, zh] = [Uint8Array.from(japanese ?? []), Uint8Array.from(chinese ?? [])];
-const baked = loadTemplate(bake(template));
+const article = bake(template);
+const baked = loadTemplate(article);
 const brought = loadTemplate(bake({ ...template, fonts, cardFonts: ["ja", "zh"] }));
 const texts = (card: Card) =>
   Object.fromEntries(Object.entries(card).map(([name, text]) => [name, text.toString()]));
@@ -54,7 +56,19 @@ const title = nth([template.texts["title"]], 0) ?? { font: "", size: 1, color: "
 const only = (font: string[]) => () =>
   bake({ ...template, fonts, cardFonts: ["ja"], texts: { title: { ...title, font } } });
 const card = texts(nth(cards, 0));
+const broken = Buffer.from(ja);
+const record = broken.indexOf("cmap", 12);
+const cmap = broken.readUInt32BE(record + 8);
+const outside = Buffer.from(ja);
+outside.writeUInt32BE(broken.readUInt32BE(record + 12), cmap + 8);
+for (let i = 0; i < broken.readUInt16BE(cmap + 2); i++) {
+  broken.writeUInt32BE(0x7f_ff_ff_ff, cmap + 8 + i * 8);
+}
 const errors: [run: () => Uint8Array, wanted: RegExp][] = [
+  [() => brought(card, "", { ja: new Uint8Array() }), /the font ja isn't a TrueType/u],
+  [() => brought(card, "", { ja: outside }), /the font ja isn't a TrueType/u],
+  [() => brought(card, "", { ja: broken }), /the font ja isn't a TrueType/u],
+  [() => bake({ ...template, fonts: { ...template.fonts, ja: broken } }), /fonts can't be read/u],
   [() => brought(card, "", { ko: ja }), /no font from cards named ko/u],
   [() => brought(card, "", { ja: Buffer.from("wOF2 and more") }), /the font ja isn't a TrueType/u],
   [only(["serif", "ko"]), /has the font ko, which isn't one of/u],
@@ -68,6 +82,18 @@ for (const [run, wanted] of errors) {
   expect(wanted.test(found), `the error ${String(wanted)} was: ${found}`);
 }
 expect(same(brought(card, "", { ja, zh }), baked(card, "")), "a card after errors");
+
+const damaged = Buffer.from(article);
+const length = damaged.readUInt32LE(28);
+for (const short of [0, length - 8, length - 1]) {
+  damaged.writeUInt32LE(short, 28);
+  throws(() => loadTemplate(damaged), /og: this isn't a template/u);
+}
+damaged.writeUInt32LE(length, 28);
+const art = damaged.readUInt32LE(16);
+damaged.writeUInt32LE(0xff_ff_ff_ff, art + 16);
+throws(() => loadTemplate(damaged), /og: this isn't a template/u);
+expect(same(loadTemplate(article)(card), baked(card)), "a card after template errors");
 
 // Kulim Park has a plus of two dashes. With the second one mirrored, and on the right of the first, the two touch in the middle of a pixel.
 // Moved to the left, they cover the same place in opposite directions, which makes a hole in browsers too.

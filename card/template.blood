@@ -82,15 +82,27 @@ priv struct Numbers {
     at: u64 = 0
 }
 
-priv fn Numbers.next(mut numbers: Numbers) -> f64 {
+priv fn Numbers.next(mut numbers: Numbers) -> f64 fails { og.Error } {
+    if numbers.at >= numbers.values.len() { fail og.Error.Malformed }
     numbers.at += 1
     numbers.values[numbers.at - 1]
 }
-priv fn Numbers.count(mut numbers: Numbers) -> u64 { numbers.next().to_u64() }
-priv fn Numbers.color(mut numbers: Numbers) -> [f32; 3] { [numbers.next().to_f32(), numbers.next().to_f32(), numbers.next().to_f32()] }
-priv fn Numbers.side(mut numbers: Numbers) -> Side {
-    let kind = numbers.count()
-    Side { kind: if kind == 0 { .Free } else if kind == 1 { .Fixed } else { .Next }, at: numbers.next(), other: numbers.count() }
+priv fn Numbers.count(mut numbers: Numbers) -> u64 fails { og.Error } {
+    let value = numbers.next()?
+    if value < 0.0 || value > 4294967295.0 || std.f64.floor(value) != value { fail og.Error.Malformed }
+    value.to_u64()
+}
+priv fn Numbers.color(mut numbers: Numbers) -> [f32; 3] fails { og.Error } {
+    let color = [numbers.next()?.to_f32(), numbers.next()?.to_f32(), numbers.next()?.to_f32()]
+    for c in color { if c < 0.0 || c > 255.0 { fail og.Error.Malformed } }
+    color
+}
+priv fn Numbers.side(mut numbers: Numbers, item: u64) -> Side fails { og.Error } {
+    let kind = numbers.count()?
+    let at = numbers.next()?
+    let other = numbers.count()?
+    if kind > 2 || (kind == 2 && other >= item) { fail og.Error.Malformed }
+    Side { kind: if kind == 0 { .Free } else if kind == 1 { .Fixed } else { .Next }, at, other }
 }
 
 /// Where a part of the file starts and ends.
@@ -104,6 +116,7 @@ priv fn part(bytes: [u8], i: u64) -> (u64, u64) fails { og.Error } {
 
 /// Sets one of the fonts that cards bring, or takes it away if there are no bytes.
 pub fn Template.set_font(mut template: Template, which: u64, bytes: [u8]) fails { og.Error } {
+    if which >= template.fonts.len() - template.baked { fail og.Error.Malformed }
     template.fonts[template.baked + which] = if bytes.len() == 0 { og.Font.empty() } else { og.Font.parse(bytes.to_vec())? }
 }
 
@@ -112,48 +125,82 @@ pub fn Template.parse(bytes: [u8]) -> Template fails { og.Error } {
     // The art, the numbers, the names of the texts, pictures and fonts, which only the loader reads, and then the fonts.
     let art = part(bytes, 0)?
     let (from, to) = part(bytes, 1)?
+    let names = part(bytes, 2)?
+    if art.1 > from || to > names.0 || (to - from) % 8 != 0 { fail og.Error.Malformed }
     let numbers = Numbers { values: [] }
     let at = from
     while at + 8 <= to {
-        numbers.values.push(std.f64.from_bits(std.bytes.load_u64_le(bytes, at)))
+        let value = std.f64.from_bits(std.bytes.load_u64_le(bytes, at))
+        if !std.f64.is_finite(value) { fail og.Error.Malformed }
+        numbers.values.push(value)
         at += 8
     }
-    let circles = Circles { count: numbers.count(), width: numbers.next(), height: numbers.next(), radius: (numbers.next(), numbers.next()), opacity: (numbers.next(), numbers.next()), colors: [] }
-    for _ in 0..numbers.count() { circles.colors.push(numbers.color()) }
-    let mesh = og.Mesh {
-        x: numbers.next(), y: numbers.next(), background: numbers.color()
-        left: numbers.count(), top: numbers.count(), wide: numbers.count(), tall: numbers.count()
-        cell: numbers.next().to_f32(), blur: []
+    let circles = Circles { count: numbers.count()?, width: numbers.next()?, height: numbers.next()?, radius: (numbers.next()?, numbers.next()?), opacity: (numbers.next()?, numbers.next()?), colors: [] }
+    for _ in 0..numbers.count()? { circles.colors.push(numbers.color()?) }
+    if circles.count > 0 && circles.colors.len() == 0 { fail og.Error.Malformed }
+    for opacity in [circles.opacity.0, circles.opacity.0 + circles.opacity.1] {
+        if opacity < 0.0 || opacity > 1.0 { fail og.Error.Malformed }
     }
-    for _ in 0..numbers.count() { mesh.blur.push(numbers.next().to_f32()) }
+    let mesh = og.Mesh {
+        x: numbers.next()?, y: numbers.next()?, background: numbers.color()?
+        left: numbers.count()?, top: numbers.count()?, wide: numbers.count()?, tall: numbers.count()?
+        cell: numbers.next()?.to_f32(), blur: []
+    }
+    for _ in 0..numbers.count()? { mesh.blur.push(numbers.next()?.to_f32()) }
+    if mesh.wide > 0 && (mesh.cell < 5.0 || !std.f32.is_finite(mesh.cell) || mesh.blur.len() == 0 || mesh.x >= (mesh.left + 1).to_f64() * 8.0 || mesh.y >= (mesh.top + 1).to_f64() * 8.0) { fail og.Error.Malformed }
     let fonts: Vec<og.Font> = []
-    for i in 0..numbers.count() {
+    let baked = numbers.count()?
+    if 40 + baked * 8 > art.0 { fail og.Error.Malformed }
+    let previous = names.1
+    for i in 0..baked {
         let (start, end) = part(bytes, 3 + i)?
+        if start < previous { fail og.Error.Malformed }
+        previous = end
         fonts.push(og.Font.parse(bytes[start..end].to_vec())?)
     }
-    let baked = fonts.len()
-    for _ in 0..numbers.count() { fonts.push(og.Font.empty()) }
+    let brought = numbers.count()?
+    if brought > names.1 - names.0 { fail og.Error.Malformed }
+    for _ in 0..brought { fonts.push(og.Font.empty()) }
     let items: Vec<Item> = []
-    for _ in 0..numbers.count() {
-        if numbers.next() != 0.0 {
-            items.push(.Picture(Frame {
-                left: numbers.side(), top: numbers.side(), bottom: numbers.side()
-                width: numbers.count(), height: numbers.count(), radius: numbers.next()
-            }))
+    for i in 0..numbers.count()? {
+        let kind = numbers.count()?
+        if kind > 1 { fail og.Error.Malformed }
+        if kind == 1 {
+            let frame = Frame {
+                left: numbers.side(i)?, top: numbers.side(i)?, bottom: numbers.side(i)?
+                width: numbers.count()?, height: numbers.count()?, radius: numbers.next()?
+            }
+            if frame.width == 0 || frame.height == 0 { fail og.Error.Malformed }
+            items.push(.Picture(move frame))
             continue
         }
         let spot = Spot {
-            slack: numbers.next(), spacing: numbers.next(), leading: numbers.next()
-            color: numbers.color(), opacity: numbers.next().to_f32()
-            lines: numbers.count(), wraps: numbers.next() != 0.0
-            left: numbers.side(), top: numbers.side(), bottom: numbers.side()
-            width: numbers.next(), across: numbers.next(), down: numbers.next(), sizes: [], fonts: []
+            slack: numbers.next()?, spacing: numbers.next()?, leading: numbers.next()?
+            color: numbers.color()?, opacity: numbers.next()?.to_f32()
+            lines: numbers.count()?, wraps: numbers.next()? != 0.0
+            left: numbers.side(i)?, top: numbers.side(i)?, bottom: numbers.side(i)?
+            width: numbers.next()?, across: numbers.next()?, down: numbers.next()?, sizes: [], fonts: []
         }
-        for _ in 0..numbers.count() { spot.sizes.push(numbers.next()) }
-        for _ in 0..numbers.count() { spot.fonts.push(numbers.count()) }
+        if spot.lines == 0 || spot.opacity < 0.0 || spot.opacity > 1.0 { fail og.Error.Malformed }
+        for _ in 0..numbers.count()? {
+            let size = numbers.next()?
+            if size <= 0.0 { fail og.Error.Malformed }
+            spot.sizes.push(size)
+        }
+        for _ in 0..numbers.count()? {
+            let font = numbers.count()?
+            if font >= fonts.len() || (spot.fonts.len() == 0 && font >= baked) { fail og.Error.Malformed }
+            spot.fonts.push(font)
+        }
+        if spot.sizes.len() == 0 || spot.fonts.len() == 0 { fail og.Error.Malformed }
         items.push(.Text(move spot))
     }
     let pictures: Vec<u64> = []
-    for _ in 0..numbers.count() { pictures.push(numbers.count()) }
-    Template { art: og.Art.parse(bytes[art.0..art.1].to_vec())?, light: og.Light.new(), mesh: move mesh, circles: move circles, fonts: move fonts, baked, items: move items, pictures: move pictures }
+    for _ in 0..numbers.count()? {
+        let item = numbers.count()?
+        if item >= items.len() || !(items[item] is .Picture) { fail og.Error.Malformed }
+        pictures.push(item)
+    }
+    if numbers.at != numbers.values.len() { fail og.Error.Malformed }
+    Template { art: og.Art.parse(bytes[art.0..art.1].to_vec(), mesh)?, light: og.Light.new(), mesh: move mesh, circles: move circles, fonts: move fonts, baked, items: move items, pictures: move pictures }
 }
