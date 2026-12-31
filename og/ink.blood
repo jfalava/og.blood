@@ -20,6 +20,7 @@ pub struct Ink {
     /// Pixels crossed by one edge, and by edges of more than one glyph, respectively.
     priv partial: Vec<u64>
     priv shared: Vec<u64>
+    priv has_shared: bool = false
     priv layers: Vec<Layer> = []
     /// Room to draw a glyph in. All zeros in between.
     priv sums: Vec<f32> = []
@@ -95,12 +96,20 @@ priv fn round_corners(mut pixels: [u8], wide: u64, tall: u64, radius: f64) {
 priv struct Mask {
     block: u64
     pixels: [u8; 64] = [0; 64]
+    /// Pixels any glyph of this layer covers only in part.
+    cross: u64 = 0
 }
 
 priv struct Layer {
     color: u64
     opacity: f32
     edges: Vec<(f32, f32, f32, f32)> = []
+    /// Each block this layer covers, with the coverage of its 64 pixels.
+    masks: Vec<Mask> = []
+    /// For each pixel row from `row_base`, where its edges start in `order`.
+    row_base: u64 = 0
+    rows: Vec<u32> = []
+    order: Vec<u32> = []
 }
 
 /// Combine the glyphs before applying opacity. Consecutive texts of the same color share a cell, but each covers only
@@ -110,71 +119,255 @@ pub fn Ink.draw(mut ink: Ink, fonts: [Font], placed: [Placed], opacity: f32) {
     let masks: Vec<Mask> = []
     let layer = Layer { color: ink.colors.len() - 1, opacity }
     for p in placed { draw_glyph(mut ink, mut masks, mut layer, fonts[p.face.to_u64()], p) }
-    // Identical paths cover exactly the same samples. Resolve their combined opacity in one pass.
-    let n = ink.layers.len()
-    if n > 0 && ink.layers[n - 1].color == layer.color && ink.layers[n - 1].edges.eq(layer.edges) {
-        let prior = ink.layers[n - 1].opacity
-        ink.layers[n - 1].opacity = prior + (1.0f32 - prior) * opacity
-    } else { ink.layers.push(move layer) }
-    for mask in masks {
-        ink.indices[mask.block] = 0
-        let cell = cell_at(mut ink, mask.block)
+    let strength = opacity / 255.0f32
+    for mi in 0..masks.len() {
+        let block = masks[mi].block
+        ink.indices[block] = 0
+        let cell = cell_at(mut ink, block)
         for i in 0..64 {
             let under = ink.cells[cell + i]
-            let alpha = mask.pixels[i].to_f32() * (opacity / 255.0f32)
+            let alpha = masks[mi].pixels[i].to_f32() * strength
             ink.cells[cell + i] = under + (1.0f32 - under) * alpha
         }
+    }
+    // Identical paths cover exactly the same samples. Resolve their combined opacity in one pass.
+    let merged = false
+    let k = ink.layers.len()
+    while k > 0 && ink.layers[k - 1].color == layer.color {
+        k -= 1
+        if ink.layers[k].edges.eq(layer.edges) {
+            let prior = ink.layers[k].opacity
+            ink.layers[k].opacity = prior + (1.0f32 - prior) * opacity
+            merged = true
+            break
+        }
+    }
+    if !merged {
+        layer.masks = move masks
+        ink.layers.push(move layer)
     }
 }
 
 /// Two half-covered pixels can cover the same half or opposite halves. Only where edges meet, composite on a 16 by 16
 /// grid before averaging. From the front down, each color takes a fraction of the light left by the layers above it.
 pub fn Ink.resolve_edges(mut ink: Ink) {
+    if !ink.has_shared { return }
+    let height = ink.tall * 8
+    // Each layer's edges by pixel row, so a shared pixel only sees the edges that can cross it.
+    for li in 0..ink.layers.len() {
+        let count = ink.layers[li].edges.len()
+        let low = height
+        let high: u64 = 0
+        let any = false
+        for e in 0..count {
+            let (_, ay, _, by) = ink.layers[li].edges[e]
+            let y0 = std.num.max(std.num.min(std.f32.floor(std.f32.min(ay, by)).to_i32(), height.to_i32()), 0).to_u64()
+            let y1 = std.num.max(std.num.min(std.f32.ceil(std.f32.max(ay, by)).to_i32(), height.to_i32()), 0).to_u64()
+            if y0 < y1 {
+                any = true
+                if y0 < low { low = y0 }
+                if y1 > high { high = y1 }
+            }
+        }
+        let rows = Vec.filled<u32>(if any { high - low + 1 } else { 0 }, 0)
+        let order: Vec<u32> = []
+        if any {
+            for e in 0..count {
+                let (_, ay, _, by) = ink.layers[li].edges[e]
+                let y0 = std.num.max(std.num.min(std.f32.floor(std.f32.min(ay, by)).to_i32(), height.to_i32()), 0).to_u64()
+                let y1 = std.num.max(std.num.min(std.f32.ceil(std.f32.max(ay, by)).to_i32(), height.to_i32()), 0).to_u64()
+                if y0 < y1 { for y in y0..y1 { rows[y - low] += 1 } }
+            }
+            let total: u32 = 0
+            for y in 0..high - low {
+                let c = rows[y]
+                rows[y] = total
+                total += c
+            }
+            rows[high - low] = total
+            for _ in 0..total { order.push(0) }
+            let cursor = Vec.filled<u32>(high - low, 0)
+            for y in 0..high - low { cursor[y] = rows[y] }
+            for e in 0..count {
+                let (_, ay, _, by) = ink.layers[li].edges[e]
+                let y0 = std.num.max(std.num.min(std.f32.floor(std.f32.min(ay, by)).to_i32(), height.to_i32()), 0).to_u64()
+                let y1 = std.num.max(std.num.min(std.f32.ceil(std.f32.max(ay, by)).to_i32(), height.to_i32()), 0).to_u64()
+                if y0 < y1 {
+                    for y in y0..y1 {
+                        let at = cursor[y - low]
+                        order[at.to_u64()] = e.to_u32()
+                        cursor[y - low] = at + 1
+                    }
+                }
+            }
+        }
+        ink.layers[li].row_base = low
+        ink.layers[li].rows = move rows
+        ink.layers[li].order = move order
+        ink.layers[li].masks.sort_by { a, b => a.block.cmp(b.block) }
+    }
+    let light = Vec.filled<f32>(64 * 256, 0.0)
+    let crossings = Vec.filled<i32>(256, 0)
+    let before = [0.0f32; 64]
+    let pixels = [0u8; 64]
+    let xs = [0.0f32; 64]
+    let ys = [0.0f32; 64]
+    let rows_at = [0u64; 64]
     for block in 0..ink.shared.len() {
         let bits = ink.shared[block]
-        while bits != 0 {
-            let pixel = bits.trailing_zeros()
-            bits &= bits - 1
-            let x = (block % ink.wide * 8 + pixel % 8).to_f32()
-            let y = (block / ink.wide * 8 + pixel / 8).to_f32()
-            let light = [1.0f32; 256]
-            let before = 256.0f32
-            let n = ink.layers.len()
-            while n > 0 && before > 0.0 {
-                n -= 1
-                let color = ink.layers[n].color
-                if ink.marks[block] & (1u32 << color.to_u32()) == 0 { continue }
-                ink.layers[n].shade(mut light, x, y)
-                if n > 0 && ink.layers[n - 1].color == color { continue }
-                let after = 0.0f32
-                for value in light { after += value }
+        if bits == 0 { continue }
+        let count = 0u64
+        let scan = bits
+        while scan != 0 {
+            let pixel = scan.trailing_zeros()
+            scan &= scan - 1
+            pixels[count] = pixel.to_u8()
+            xs[count] = (block % ink.wide * 8 + pixel % 8).to_f32()
+            ys[count] = (block / ink.wide * 8 + pixel / 8).to_f32()
+            rows_at[count] = block / ink.wide * 8 + pixel / 8
+            before[pixel] = 256.0f32
+            let base = pixel * 256
+            for i in 0..256 { light[base + i] = 1.0f32 }
+            count += 1
+        }
+        let n = ink.layers.len()
+        while n > 0 {
+            n -= 1
+            let color = ink.layers[n].color
+            if ink.marks[block] & (1u32 << color.to_u32()) == 0 { continue }
+            let mi = ink.layers[n].mask_at(block)
+            if mi > 0 {
+                let mask = ink.layers[n].masks[mi - 1]
+                let factor = std.simd.f32x4.splat(1.0f32 - ink.layers[n].opacity)
+                let cross = mask.cross
+                for k in 0..count {
+                    let pixel = pixels[k].to_u64()
+                    if before[pixel] <= 0.0 { continue }
+                    let cover = mask.pixels[pixel]
+                    let (x, y, row) = (xs[k], ys[k], rows_at[k])
+                    if cover == 0 || cover == 255 {
+                        if (cross >> pixel) & 1 != 0 || ink.layers[n].crosses(row, x, y) {
+                            ink.layers[n].shade(mut light, pixel * 256, x, y, row, mut crossings)
+                        } else if cover == 255 {
+                            let base = pixel * 256
+                            for i in 0..64 {
+                                let at = base + i * 4
+                                std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(light, at) * factor, mut light, at)
+                            }
+                        }
+                    } else {
+                        ink.layers[n].shade(mut light, pixel * 256, x, y, row, mut crossings)
+                    }
+                }
+            }
+            if n == 0 || ink.layers[n - 1].color != color {
                 let cell = ink.places[color * ink.wide * ink.tall + block].to_u64() * 64
-                ink.cells[cell + pixel] = 1.0f32 - after / before
-                before = after
+                for k in 0..count {
+                    let pixel = pixels[k].to_u64()
+                    if before[pixel] <= 0.0 { continue }
+                    let base = pixel * 256
+                    let after = 0.0f32
+                    for i in 0..256 { after += light[base + i] }
+                    ink.cells[cell + pixel] = 1.0f32 - after / before[pixel]
+                    before[pixel] = after
+                }
             }
         }
     }
 }
 
+/// The mask of this layer for `block`, plus one, or zero if it doesn't touch the block.
+priv fn Layer.mask_at(layer: Layer, block: u64) -> u64 {
+    let low: u64 = 0
+    let high = layer.masks.len()
+    while low < high {
+        let mid = (low + high) / 2
+        let at = layer.masks[mid].block
+        if at == block { return mid + 1 }
+        if at < block { low = mid + 1 } else { high = mid }
+    }
+    0
+}
+
+/// Whether any edge of this layer crosses the open square of the pixel at `x` and `y`.
+priv fn Layer.crosses(layer: Layer, row: u64, x: f32, y: f32) -> bool {
+    if layer.rows.len() == 0 || row < layer.row_base || row - layer.row_base >= layer.rows.len() - 1 { return false }
+    let at = row - layer.row_base
+    let start = layer.rows[at].to_u64()
+    let end = layer.rows[at + 1].to_u64()
+    for k in start..end {
+        let (ax, ay, bx, by) = layer.edges[layer.order[k].to_u64()]
+        if std.f32.min(ax, bx) < x + 1.0 && std.f32.max(ax, bx) > x && std.f32.min(ay, by) < y + 1.0 && std.f32.max(ay, by) > y { return true }
+    }
+    false
+}
+
 /// Nonzero winding across all contours of one text, sampled at subpixel centers.
-priv fn Layer.shade(layer: Layer, mut light: [f32; 256], x: f32, y: f32) {
-    let crossings = [0i32; 256]
-    for (ax, ay, bx, by) in layer.edges {
+priv fn Layer.shade(layer: Layer, mut light: [f32], base: u64, x: f32, y: f32, row: u64, mut crossings: [i32]) {
+    let touched: u32 = 0
+    let inner: u32 = 0
+    let start: u64 = 0
+    let end: u64 = 0
+    if layer.rows.len() > 0 && row >= layer.row_base && row - layer.row_base < layer.rows.len() - 1 {
+        let at = row - layer.row_base
+        start = layer.rows[at].to_u64()
+        end = layer.rows[at + 1].to_u64()
+    }
+    let base_at = y + 0.03125f32
+    for k in start..end {
+        let (ax, ay, bx, by) = layer.edges[layer.order[k].to_u64()]
         if ay == by || std.f32.min(ax, bx) >= x + 1.0 || std.f32.max(ay, by) <= y || std.f32.min(ay, by) >= y + 1.0 { continue }
+        let first = std.num.max(std.f32.ceil((std.f32.min(ay, by) - y) * 16.0f32 - 0.5f32).to_i32(), 0)
+        let last = std.num.min(std.f32.ceil((std.f32.max(ay, by) - y) * 16.0f32 - 0.5f32).to_i32(), 16)
+        if first >= last { continue }
         let slope = (bx - ax) / (by - ay)
         let way: i32 = if ay < by { 1 } else { -1 }
-        for row in 0..16 {
-            let at = y + (row.to_f32() + 0.5f32) / 16.0f32
+        let left_of = std.f32.max(ax, bx) <= x
+        for r in first.to_u64()..last.to_u64() {
+            let at = base_at + r.to_f32() * 0.0625f32
             if (ay > at) == (by > at) { continue }
-            let column = std.f32.ceil((ax - x + (at - ay) * slope) * 16.0f32 - 0.5f32)
-            if column < 16.0 { crossings[row * 16 + std.f32.max(column, 0.0).to_u64()] += way }
+            if left_of {
+                if (touched >> r.to_u32()) & 1 == 0 { touched |= 1u32 << r.to_u32() }
+                crossings[r * 16] += way
+            } else {
+                let d = (at - ay) * slope
+                let column = std.f32.ceil((ax - x + d) * 16.0f32 - 0.5f32)
+                if column < 16.0 {
+                    if (touched >> r.to_u32()) & 1 == 0 { touched |= 1u32 << r.to_u32() }
+                    let at_col = std.f32.max(column, 0.0).to_u64()
+                    if at_col != 0 { inner |= 1u32 << r.to_u32() }
+                    crossings[r * 16 + at_col] += way
+                }
+            }
         }
     }
-    for row in 0..16 {
-        let winding = 0i32
-        for i in row * 16..row * 16 + 16 {
-            winding += crossings[i]
-            if winding != 0 { light[i] *= 1.0f32 - layer.opacity }
+    if touched != 0 {
+        let factor = 1.0f32 - layer.opacity
+        let splat = std.simd.f32x4.splat(factor)
+        let zero = std.simd.i32x4.splat(0)
+        let left = touched
+        while left != 0 {
+            let r = left.trailing_zeros().to_u64()
+            left &= left - 1
+            if (inner >> r.to_u32()) & 1 == 0 {
+                if crossings[r * 16] != 0 {
+                    let at = base + r * 16
+                    for i in 0..4 {
+                        let p = at + i * 4
+                        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(light, p) * splat, mut light, p)
+                    }
+                }
+                crossings[r * 16] = 0
+            } else {
+                let winding = 0i32
+                for i in r * 16..r * 16 + 16 {
+                    winding += crossings[i]
+                    if winding != 0 { light[base + i] *= factor }
+                }
+                for i in 0..4 {
+                    std.simd.i32x4.store_slice(zero, mut crossings, r * 16 + i * 4)
+                }
+            }
         }
     }
 }
@@ -257,17 +450,23 @@ priv fn draw_glyph(mut ink: Ink, mut masks: Vec<Mask>, mut layer: Layer, font: F
                 }
                 let index = ink.indices[block].to_u64() - 1
                 let row_at = (y & 7).to_u64() * 8
+                let row_bits: u64 = 0
                 for i in 0..8 {
                     sum += ink.sums[at + i]
                     if split { other += ink.sums[below_at + i] }
                     let cover = (covered(sum, other) * 255.0f32 + 0.5).to_u32()
-                    if cover > 0 && cover < 255 {
-                        let bit = 1u64 << (row_at + i)
-                        ink.shared[block] |= ink.partial[block] & bit
-                        ink.partial[block] |= bit
-                    }
+                    if cover > 0 && cover < 255 { row_bits |= 1u64 << (row_at + i) }
                     let prior = masks[index].pixels[row_at + i].to_u32()
                     masks[index].pixels[row_at + i] = std.num.min(prior + cover, 255).to_u8()
+                }
+                if row_bits != 0 {
+                    masks[index].cross |= row_bits
+                    let both = ink.partial[block] & row_bits
+                    if both != 0 {
+                        ink.shared[block] |= both
+                        ink.has_shared = true
+                    }
+                    ink.partial[block] |= row_bits
                 }
             }
             clear(mut ink.sums, at)
