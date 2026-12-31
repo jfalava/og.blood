@@ -15,6 +15,7 @@ pub fn Template.draw(template: Template, card: Card) -> Vec<u8> {
         ink.add_color(spot.color)
         ink.draw(template.fonts, glyphs[i], spot.opacity)
     }
+    ink.resolve_edges()
     template.art.draw(og.blur_blobs(template.light, template.mesh, blobs(template.circles, card.seed)), ink)
 }
 

@@ -17,6 +17,10 @@ pub struct Ink {
     priv cells: Vec<f32> = []
     /// Each block's index plus one in the current text's mask, or zero if untouched.
     priv indices: Vec<u32>
+    /// Pixels crossed by one edge, and by edges of more than one glyph, respectively.
+    priv partial: Vec<u64>
+    priv shared: Vec<u64>
+    priv layers: Vec<Layer> = []
     /// Room to draw a glyph in. All zeros in between.
     priv sums: Vec<f32> = []
 }
@@ -33,7 +37,10 @@ priv struct Shown {
 priv const PICTURE: u32 = 0x8000_0000
 
 pub fn Ink.new(wide: u64, tall: u64) -> Ink {
-    Ink { wide, tall, marks: Vec.filled<u32>(wide * tall, 0), indices: Vec.filled<u32>(wide * tall, 0) }
+    Ink {
+        wide, tall, marks: Vec.filled<u32>(wide * tall, 0), indices: Vec.filled<u32>(wide * tall, 0)
+        partial: Vec.filled<u64>(wide * tall, 0), shared: Vec.filled<u64>(wide * tall, 0)
+    }
 }
 
 /// Adds a color, which goes over those before it, unless it is the last one again. There can be up to 31.
@@ -90,12 +97,20 @@ priv struct Mask {
     pixels: [u8; 64] = [0; 64]
 }
 
+priv struct Layer {
+    color: u64
+    opacity: f32
+    edges: Vec<(f32, f32, f32, f32)> = []
+}
+
 /// Combine the glyphs before applying opacity. Consecutive texts of the same color share a cell, but each covers only
 /// the fraction left uncovered by the others.
 pub fn Ink.draw(mut ink: Ink, fonts: [Font], placed: [Placed], opacity: f32) {
     if opacity == 0.0 { return }
     let masks: Vec<Mask> = []
-    for p in placed { draw_glyph(mut ink, mut masks, fonts[p.face.to_u64()], p) }
+    let layer = Layer { color: ink.colors.len() - 1, opacity }
+    for p in placed { draw_glyph(mut ink, mut masks, mut layer, fonts[p.face.to_u64()], p) }
+    ink.layers.push(move layer)
     for mask in masks {
         ink.indices[mask.block] = 0
         let cell = cell_at(mut ink, mask.block)
@@ -107,8 +122,60 @@ pub fn Ink.draw(mut ink: Ink, fonts: [Font], placed: [Placed], opacity: f32) {
     }
 }
 
+/// Two half-covered pixels can cover the same half or opposite halves. Only where edges meet, composite on a 16 by 16
+/// grid before averaging. From the front down, each color takes a fraction of the light left by the layers above it.
+pub fn Ink.resolve_edges(mut ink: Ink) {
+    for block in 0..ink.shared.len() {
+        let bits = ink.shared[block]
+        while bits != 0 {
+            let pixel = bits.trailing_zeros()
+            bits &= bits - 1
+            let x = (block % ink.wide * 8 + pixel % 8).to_f32()
+            let y = (block / ink.wide * 8 + pixel / 8).to_f32()
+            let light = [1.0f32; 256]
+            let before = 256.0f32
+            let n = ink.layers.len()
+            while n > 0 && before > 0.0 {
+                n -= 1
+                let color = ink.layers[n].color
+                if ink.marks[block] & (1u32 << color.to_u32()) == 0 { continue }
+                ink.layers[n].shade(mut light, x, y)
+                if n > 0 && ink.layers[n - 1].color == color { continue }
+                let after = 0.0f32
+                for value in light { after += value }
+                let cell = ink.places[color * ink.wide * ink.tall + block].to_u64() * 64
+                ink.cells[cell + pixel] = 1.0f32 - after / before
+                before = after
+            }
+        }
+    }
+}
+
+/// Nonzero winding across all contours of one text, sampled at subpixel centers.
+priv fn Layer.shade(layer: Layer, mut light: [f32; 256], x: f32, y: f32) {
+    let crossings = [0i32; 256]
+    for (ax, ay, bx, by) in layer.edges {
+        if ay == by || std.f32.min(ax, bx) >= x + 1.0 || std.f32.max(ay, by) <= y || std.f32.min(ay, by) >= y + 1.0 { continue }
+        let slope = (bx - ax) / (by - ay)
+        let way: i32 = if ay < by { 1 } else { -1 }
+        for row in 0..16 {
+            let at = y + (row.to_f32() + 0.5f32) / 16.0f32
+            if (ay > at) == (by > at) { continue }
+            let column = std.f32.ceil((ax - x + (at - ay) * slope) * 16.0f32 - 0.5f32)
+            if column < 16.0 { crossings[row * 16 + std.f32.max(column, 0.0).to_u64()] += way }
+        }
+    }
+    for row in 0..16 {
+        let winding = 0i32
+        for i in row * 16..row * 16 + 16 {
+            winding += crossings[i]
+            if winding != 0 { light[i] *= 1.0f32 - layer.opacity }
+        }
+    }
+}
+
 @overflow(wrap)
-priv fn draw_glyph(mut ink: Ink, mut masks: Vec<Mask>, font: Font, p: Placed) {
+priv fn draw_glyph(mut ink: Ink, mut masks: Vec<Mask>, mut layer: Layer, font: Font, p: Placed) {
     let outline = font.outline(p.glyph)
     if outline.len() == 0 { return }
     let scale = p.size / font.units.to_f32()
@@ -140,7 +207,10 @@ priv fn draw_glyph(mut ink: Ink, mut masks: Vec<Mask>, font: Font, p: Placed) {
         let dy = top.to_f32() - (if s.mirrored { below.to_f32() } else { 0.0 })
         let x = s.x - dx
         let y = s.y - dy
-        if s.kind is .Line { add_edge(mut ink.sums, stride, px, py, x, y) }
+        if s.kind is .Line {
+            layer.edges.push((px + dx, py + dy, s.x, s.y))
+            add_edge(mut ink.sums, stride, px, py, x, y)
+        }
         if s.kind is .Curve {
             let cx = s.cx - dx
             let cy = s.cy - dy
@@ -152,6 +222,7 @@ priv fn draw_glyph(mut ink: Ink, mut masks: Vec<Mask>, font: Font, p: Placed) {
                 let t = i.to_f32() / steps.to_f32()
                 let u = 1.0f32 - t
                 let (nx, ny) = if i == steps { (x, y) } else { (u * u * ax + 2.0f32 * u * t * cx + t * t * x, u * u * ay + 2.0f32 * u * t * cy + t * t * y) }
+                layer.edges.push((px + dx, py + dy, nx + dx, ny + dy))
                 add_edge(mut ink.sums, stride, px, py, nx, ny)
                 px = nx
                 py = ny
@@ -185,6 +256,11 @@ priv fn draw_glyph(mut ink: Ink, mut masks: Vec<Mask>, font: Font, p: Placed) {
                     sum += ink.sums[at + i]
                     if split { other += ink.sums[below_at + i] }
                     let cover = (covered(sum, other) * 255.0f32 + 0.5).to_u32()
+                    if cover > 0 && cover < 255 {
+                        let bit = 1u64 << (row_at + i)
+                        ink.shared[block] |= ink.partial[block] & bit
+                        ink.partial[block] |= bit
+                    }
                     let prior = masks[index].pixels[row_at + i].to_u32()
                     masks[index].pixels[row_at + i] = std.num.min(prior + cover, 255).to_u8()
                 }

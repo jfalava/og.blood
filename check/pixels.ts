@@ -282,15 +282,23 @@ for (const [card, expected] of [
   [{ a: "H", invisible: "H", b: "H" }, 64],
   [Object.fromEntries(faint.map((name) => [name, "H"])), Math.round(255 * 0.99 ** faint.length)],
 ] satisfies [Card, number][]) {
-  const stem = await sharp(letters(card))
+  const image = sharp(letters(card)).greyscale();
+  const stem = await image
+    .clone()
     .extract({ left: 16, top: 64, width: 8, height: 8 })
-    .greyscale()
     .raw()
     .toBuffer();
   if (stem.some((shade) => Math.abs(shade - expected) > 1)) {
     throw new Error(
       `${JSON.stringify(card)}: expected ${expected}, got ${Math.min(...stem)} to ${Math.max(...stem)}`,
     );
+  }
+  // The crossbars start at y=81 + 7/16. Only 9/16 of that row receives the composited ink.
+  const bar = await image.extract({ left: 40, top: 80, width: 8, height: 8 }).raw().toBuffer();
+  const wanted = 255 + (expected - 255) * ((6 + 9 / 16) / 8);
+  const mean = bar.reduce((sum, shade) => sum + shade, 0) / bar.length;
+  if (Math.abs(mean - wanted) > 1) {
+    throw new Error(`Crossbar of ${JSON.stringify(card)}: expected ${wanted}, got ${mean}`);
   }
 }
 
