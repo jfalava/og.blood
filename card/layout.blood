@@ -44,16 +44,16 @@ pub fn Template.layout(template: Template, card: Card) -> (Vec<Vec<og.Placed>>, 
 }
 
 /// The left, top and bottom of an item. Without a bottom, or a top, both are the same.
-priv fn sides(left: Side, top: Side, bottom: Side, taken: [Taken]) -> (f64, f64, f64) {
-    let x = side(left, taken, { t => if t.empty { t.left } else { t.right + left.at } })
-    let y0 = side(top, taken, { t => if t.empty { t.top } else { t.bottom + top.at } })
-    let y1 = side(bottom, taken, { t => if t.empty { t.bottom } else { t.top - bottom.at } })
+priv fn sides(left: Side, top: Side, bottom: Side, taken: [Taken], empty: bool) -> (f64, f64, f64) {
+    let x = side(left, taken, { t => if empty || t.empty { t.right } else { t.right + left.at } })
+    let y0 = side(top, taken, { t => if empty || t.empty { t.bottom } else { t.bottom + top.at } })
+    let y1 = side(bottom, taken, { t => if empty || t.empty { t.top } else { t.top - bottom.at } })
     (x, if top.kind is .Free { y1 } else { y0 }, if bottom.kind is .Free { y0 } else { y1 })
 }
 
 /// Pictures go to whole pixels, so that they stay sharp.
 priv fn place_picture(frame: Frame, empty: bool, taken: [Taken]) -> Taken {
-    let (left, top, bottom) = sides(frame.left, frame.top, frame.bottom, taken)
+    let (left, top, bottom) = sides(frame.left, frame.top, frame.bottom, taken, empty)
     if empty { return Taken { left, right: left, top, bottom, empty } }
     left = std.f64.floor(left + 0.5)
     top = std.f64.floor((if frame.top.kind is .Free { bottom - frame.height.to_f64() } else { top }) + 0.5)
@@ -62,8 +62,13 @@ priv fn place_picture(frame: Frame, empty: bool, taken: [Taken]) -> Taken {
 
 pub fn Template.place_text(template: Template, spot: Spot, said: str, taken: [Taken], mut placed: Vec<og.Placed>) -> Taken {
     let words = og.collapse_spaces(og.without_emoji(said, template.fonts, spot.fonts))
-    let (left, top, bottom) = sides(spot.left, spot.top, spot.bottom, taken)
-    if words.len() == 0 { return Taken { left, right: left, top, bottom, empty: true } }
+    let empty = words.len() == 0
+    let (left, top, bottom) = sides(spot.left, spot.top, spot.bottom, taken, empty)
+    if empty {
+        // With both sides set, align a zero-height line just as for visible text.
+        if !(spot.top.kind is .Free) && !(spot.bottom.kind is .Free) { top = og.round_layout(top + (bottom - top) * spot.down) }
+        return Taken { left, right: left, top, bottom: top, empty }
+    }
     let text = og.Text.new(template.fonts, spot.fonts, words, spot.spacing != 0.0)
     let width = if !spot.wraps { std.f64.INFINITY } else if spot.width > 0.0 { spot.width } else { template.art.width.to_f64() - left }
     let style = at_size(spot, pick_size(spot, text, template.fonts, width))
@@ -72,9 +77,8 @@ pub fn Template.place_text(template: Template, spot: Spot, said: str, taken: [Ta
     let height = std.num.min(count, spot.lines).to_f64() * og.line_height(template.fonts[spot.fonts[0]], style)
     if spot.top.kind is .Free { top = bottom - height }
     else if !(spot.bottom.kind is .Free) { top = og.round_layout(top + (bottom - top - height) * spot.down) }
-    text.place(template.fonts, style, left, top, width, spot.across, if spot.wraps { spot.lines } else { ANY_LINES }, mut placed)
-    let start = left + (width - widest) * spot.across
-    Taken { left: start, right: start + widest, top, bottom: top + height, empty: false }
+    let right = text.place(template.fonts, style, left, top, width, spot.across, if spot.wraps { spot.lines } else { ANY_LINES }, mut placed)
+    Taken { left, right, top, bottom: top + height, empty }
 }
 
 /// Where a side is, which `next` works out from the item it goes next to.

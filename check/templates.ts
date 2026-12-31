@@ -679,11 +679,21 @@ export const templates: Case[] = [
     ),
     satori: (card, size) =>
       box({ width: 1200, height: 630, position: "relative" }, [
-        box({ position: "absolute", left: 64, top: 60, flexDirection: "column", gap: 20 }, [
-          text(article, card, "title", size),
-          text(article, card, "chinese"),
-          text(article, card, "summary"),
-        ]),
+        // Both gaps touch the Chinese text, so neither applies when it is absent.
+        box(
+          {
+            position: "absolute",
+            left: 64,
+            top: 60,
+            flexDirection: "column",
+            gap: card.chinese ? 20 : 0,
+          },
+          [
+            text(article, card, "title", size),
+            text(article, card, "chinese"),
+            text(article, card, "summary"),
+          ],
+        ),
         box({ position: "absolute", left: 64, bottom: 30 }, [text(article, card, "address")]),
       ]),
   },

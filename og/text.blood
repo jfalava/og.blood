@@ -168,12 +168,14 @@ priv fn baseline(font: Font, style: Style) -> f64 {
 
 /// Adds the glyphs of the text in a box of `width`, which starts at `left` and `top`, to `out`. `across` is where lines go in it, from
 /// 0 for the left to 1 for the right. After `limit` lines the rest of the text becomes an ellipsis.
-pub fn Text.place(text: Text, fonts: [Font], style: Style, left: f64, top: f64, width: f64, across: f64, limit: u64, mut out: Vec<Placed>) {
+/// Returns the rightmost advance of the displayed lines, including the ellipsis.
+pub fn Text.place(text: Text, fonts: [Font], style: Style, left: f64, top: f64, width: f64, across: f64, limit: u64, mut out: Vec<Placed>) -> f64 {
     let codes: [u32] = text.line.codes
     let font: Font = fonts[text.faces[0]]
     let rows = text.rows(style, width, limit)
+    let right = left
     for r in 0..rows.len() {
-        if r == limit { return }
+        if r == limit { break }
         let row = rows[r]
         let y = round(top + r.to_f64() * line_height(font, style) + baseline(font, style))
         let more = r + 1 < rows.len()
@@ -182,6 +184,7 @@ pub fn Text.place(text: Text, fonts: [Font], style: Style, left: f64, top: f64, 
         // How wide a cut line gets only shows at its end, so that one moves then.
         let shift = if cut { 0.0 } else { (width - row.width) * across }
         let current = 0.0
+        let edge = left
         let first = out.len()
         // What has to be drawn as one, so that it has kerning: everything up to the next space.
         let run: Option<(u64, f64)> = .None
@@ -204,22 +207,25 @@ pub fn Text.place(text: Text, fonts: [Font], style: Style, left: f64, top: f64, 
                     let kept = text.fitting(fonts, style, at, end, width - dots - offset, x > 0.0)
                     let shown = codes[start..kept].to_vec()
                     shown.push(ELLIPSIS)
-                    add_run(shape_in(fonts, text.faces, shown, 0, shown.len(), text.spaced), fonts, style, left + from, y, mut out)
+                    edge = add_run(shape_in(fonts, text.faces, shown, 0, shown.len(), text.spaced), fonts, style, left + from, y, mut out)
                     let end = offset + text.width(fonts, style, at, kept) + dots
                     let left_over = round((width - end) * across).to_f32()
                     if left_over != 0.0 { for i in first..out.len() { out[i].x += left_over } }
-                    return
+                    return left + ceil_layout(std.f64.max(right, edge + left_over.to_f64()) - left)
                 }
                 if (codes[end - 1] == ' ' && (end == at + 1 || !apart)) || last {
-                    if start == word.from && end == word.to { add_run(text.glyphs[word.first..word.last], fonts, style, left + from, y, mut out) }
-                    else { add_run(shape_in(fonts, text.faces, codes, start, end, text.spaced), fonts, style, left + from, y, mut out) }
+                    if start == word.from && end == word.to { edge = add_run(text.glyphs[word.first..word.last], fonts, style, left + from, y, mut out) }
+                    else { edge = add_run(shape_in(fonts, text.faces, codes, start, end, text.spaced), fonts, style, left + from, y, mut out) }
                     run = .None
                 } else { run = .Some((start, from)) }
                 x += part
                 at = end
             }
         }
+        // The final run includes the separating space that rows left out of its width.
+        right = std.f64.max(right, edge - (current - row.width))
     }
+    left + ceil_layout(right - left)
 }
 
 /// Whether a word has a space inside, where no line can end.
@@ -253,7 +259,7 @@ priv fn Text.fitting(text: Text, fonts: [Font], style: Style, from: u64, to: u64
     kept
 }
 
-priv fn add_run(glyphs: [Glyph], fonts: [Font], style: Style, left: f64, y: f64, mut out: Vec<Placed>) {
+priv fn add_run(glyphs: [Glyph], fonts: [Font], style: Style, left: f64, y: f64, mut out: Vec<Placed>) -> f64 {
     let x = left
     for i in 0..glyphs.len() {
         let g = glyphs[i]
@@ -262,4 +268,5 @@ priv fn add_run(glyphs: [Glyph], fonts: [Font], style: Style, left: f64, y: f64,
         x += g.advance.to_f64() * scale
         if i + 1 == glyphs.len() || glyphs[i + 1].from != g.from { x += style.spacing * style.size }
     }
+    x
 }

@@ -55,6 +55,16 @@ const compare = (what: string, text: string, mine: unknown, theirs: unknown) => 
   );
 };
 
+// Default Unicode word boundaries, without Intl's dictionary: Han and Hiragana break apart,
+// Katakana stays together and a combining mark stays with its base. Ends count code points.
+for (const [text, ends] of [
+  ["abc日本語42", [3, 4, 5, 6, 8]],
+  ["ひらカタカナABC", [1, 2, 6, 9]],
+  ["中か\u3099A1_カナ", [1, 3, 8]],
+] as const) {
+  compare("words", text, numbers(wasm.check_breaks(input, write(text), 1, output, room / 4)), ends);
+}
+
 const glyphCount = (font: Buffer) => {
   let at = 12;
   while (font.toString("latin1", at, at + 4) !== "maxp") {

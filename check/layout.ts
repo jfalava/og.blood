@@ -1,13 +1,16 @@
 // Compares where every glyph goes with what Satori draws for the same layout, by the points of all outlines.
 //   node check/layout.ts
 // oxlint-disable no-console -- the results go to whoever runs this
+import { deepStrictEqual, ok } from "node:assert/strict";
+import { unlinkSync, writeFileSync } from "node:fs";
 import Breaker from "linebreak";
 import satori from "satori";
+import { bake } from "../wasm/bake.mts";
 import { nth } from "../wasm/draw.mts";
 import type { Template, Text } from "../wasm/bake.mts";
 import { outliner, put, wasm } from "./outlines.ts";
 import type { Segment } from "./outlines.ts";
-import { after, familyOf, templates, textOf } from "./templates.ts";
+import { after, familyOf, fonts as faces, templates, textOf } from "./templates.ts";
 import type { Element, Style } from "./templates.ts";
 
 /** Where a font has its units per em, how far its lines reach above and below the baseline, and how wide a space is. */
@@ -216,6 +219,68 @@ const apart = (ours: Segment[], theirs: Segment[], limit: number) => {
   }
   return most;
 };
+
+// Compare followers to identical marks at fixed coordinates, independently of Satori's box model.
+const checkFollowers = () => {
+  const mark = { font: "text", size: 32, leading: 1, color: "#000000" };
+  const before = { next: "start", gap: 70 };
+  const photo = { next: "photo", gap: 13 };
+  const middle = { next: "middle", gap: 13 };
+  const texts: Record<string, Text> = {
+    start: { ...mark, top: 28 },
+    middle: { ...mark, left: before, top: before, bottom: 160, vertical: "center" },
+    photoMark: { ...mark, left: photo, top: photo },
+    belowMark: { ...mark, left: middle, top: middle },
+    aboveMark: { ...mark, left: middle, bottom: middle },
+    // Open Sans at 32 px: H advances 1510/64 px, and the first line ends at y=60.
+    photoControl: { ...mark, left: 1510 / 64, top: 60 },
+    belowControl: { ...mark, left: 1510 / 64, top: 110 },
+    aboveControl: { ...mark, left: 1510 / 64, bottom: 110 },
+    // WWW on the first line reaches further than i… on the second. Ignore the wrapping space.
+    wrapped: { ...mark, top: 0, lines: 2, width: 100 },
+    wrappedMark: { ...mark, top: 0, left: { next: "wrapped" } },
+    wrappedControl: { ...mark, top: 0, left: (3 * 1891) / 64 },
+  };
+  const card: Record<string, string> = Object.fromEntries(
+    Object.keys(texts).map((key) => [key, "H"]),
+  );
+  card.middle = "   ";
+  card.wrapped = "WWW i WWWWWWWWW";
+  const aligned = ["left", "center", "right"] as const;
+  for (const [i, align] of aligned.entries()) {
+    texts[align] = { ...mark, top: 0, lines: 1, width: 100, align };
+    texts[`${align}Mark`] = { ...mark, top: 0, left: { next: align, gap: 13 } };
+    // WW… advances (1891 + 1891 + 1593)/64 px. Placement rounds its alignment shift to whole pixels.
+    texts[`${align}Control`] = { ...mark, top: 0, left: 5375 / 64 + i * 8 + 13 };
+    card[align] = "W".repeat(18);
+    card[`${align}Mark`] = "H";
+    card[`${align}Control`] = "H";
+  }
+  const name = `followers-${process.pid}`;
+  const path = new URL(`../out/${name}.bin`, import.meta.url);
+  writeFileSync(
+    path,
+    bake({
+      width: 384,
+      height: 192,
+      art: new Uint8Array(384 * 192 * 4).fill(255),
+      fonts: { text: faces.text },
+      texts,
+      pictures: { photo: { width: 20, height: 20, top: before, left: before } },
+    }),
+  );
+  try {
+    const got = outliner(name)(card);
+    for (const key of ["photo", "below", "above", "wrapped", ...aligned]) {
+      const control = got.get(`${key}Control`);
+      ok(control?.length);
+      deepStrictEqual(got.get(`${key}Mark`)?.[0], control[0], key);
+    }
+  } finally {
+    unlinkSync(path);
+  }
+};
+checkFollowers();
 
 let [worst, failed, contours, total] = [0, 0, 0, 0];
 for (const { name, template, cards, satori: tree } of templates) {
