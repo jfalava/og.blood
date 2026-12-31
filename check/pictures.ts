@@ -489,13 +489,13 @@ const renderer = new WebAssembly.Module(readFileSync(new URL("../wasm/og.wasm", 
 const decorate = load(
   renderer,
   bake({
-    width: 16,
-    height: 8,
-    art: new Uint8Array(16 * 8 * 4).fill(255),
+    width: 24,
+    height: 16,
+    art: new Uint8Array(24 * 16 * 4).fill(255),
     fonts: {},
     texts: {},
     pictures: {
-      bands: { left: 0, top: 0, width: 6, height: 5 },
+      bands: { left: 1, top: 2, width: 18, height: 14 },
       box: { left: 6, top: 1, width: 5, height: 5 },
       dots: { left: 11, top: 2, width: 3, height: 1 },
     },
@@ -513,14 +513,15 @@ const png = async (width: number, pixels: number[][]) =>
 const red = [255, 0, 0, 255];
 const blue = [0, 0, 255, 255];
 const white = [255, 255, 255, 255];
-const row = [red, red, red, blue, blue, blue];
-const dotted = [red, white, red, blue, white, blue];
+// The period crosses block boundaries, ends partway through a repeat, and sits behind two pictures.
+const row = Array.from({ length: 18 }, (_, i) => (i < 9 ? red : blue));
+const dotted = row.map((color, i) => (i % 3 === 1 ? white : color));
 const black = (alpha: number) => [0, 0, 0, alpha];
 // A 3 by 3 white square with rounded corners and a black shadow one pixel below.
 const upper = [248, 248, 248, 208];
 const lower = [237, 237, 237, 218];
 const files = decorate({
-  bands: await png(6, [...row, ...dotted, ...row, ...row, ...dotted]),
+  bands: await png(18, Array.from({ length: 14 }, (_, y) => (y % 3 === 1 ? dotted : row)).flat()),
   box: await png(5, [
     black(3),
     black(6),
@@ -576,6 +577,58 @@ report(
   Buffer.from(files).equals(shapes),
   "Dotted bands, rounded shadow and overlapping discs match PNGs",
 );
+// Repeated 8x8 blocks cross rows and follow different DC levels. A box edge can change
+// just the last pixels of a block even when its first pixel is still transparent.
+const frame = { width: 768, height: 512, top: 0 };
+const repeated = bake({
+  width: frame.width,
+  height: frame.height,
+  art: new Uint8Array(frame.width * frame.height * 4).fill(255),
+  fonts: {},
+  texts: {},
+  pictures: { strip: frame, box: frame },
+});
+const stripes = {
+  kind: "bands",
+  colors: ["#ff0000", "#0000ff"],
+  dots: { period: 10, radius: 1.5, opacity: 1 },
+} as const;
+const bandPixels = Buffer.alloc(frame.width * frame.height * 4);
+const box = Buffer.alloc(bandPixels.length);
+for (let y = 0; y < frame.height; y++) {
+  for (let x = 0; x < frame.width; x++) {
+    const at = (y * frame.width + x) * 4;
+    const dx = (x % 384) % 10;
+    const dy = y % 10;
+    const dot = (dx === 4 || dx === 5) && (dy === 4 || dy === 5);
+    bandPixels.set(dot ? white : x < 384 ? red : blue, at);
+    if (x >= 87 && x < 685 && y >= 63 && y < 367) {
+      box.set(white, at);
+    } else if (x >= 94 && x < 692 && y >= 68 && y < 372) {
+      box[at + 3] = 128;
+    }
+  }
+}
+// The reference reader passes through the independently drawn RGBA planes.
+const raw = { read: (_name: string, bytes: Uint8Array) => bytes, done: () => {} };
+const render = load(renderer, repeated, raw);
+report(
+  Buffer.from(render({ strip: bandPixels, box })).equals(
+    render({
+      strip: stripes,
+      box: {
+        kind: "rect",
+        left: 87,
+        top: 63,
+        width: 598,
+        height: 304,
+        color: "#ffffff",
+        shadow: { x: 7, y: 5, blur: 0.01, opacity: 0.5 },
+      },
+    }),
+  ),
+  "Repeated dots and offset shadow spans match independent pixels across JPEG blocks",
+);
 const place = (i: number) => ({ left: i * 171, top: 0, width: 171, height: 300 });
 const template = bake({
   width: 1200,
@@ -588,7 +641,7 @@ const template = bake({
 const seven = (file: Uint8Array<ArrayBuffer>) =>
   Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`p${i}`, file]));
 // Count all WASM memory allocated before collection. Start each case cold, sharing one reader across its templates.
-const memoryOf = (label: string, most: number, count: number, file: Uint8Array<ArrayBuffer>) => {
+const measure = (label: string, most: number, count: number, run: () => void) => {
   const Instance = WebAssembly.Instance;
   const made: WebAssembly.Memory[] = [];
   WebAssembly.Instance = class extends Instance {
@@ -602,19 +655,36 @@ const memoryOf = (label: string, most: number, count: number, file: Uint8Array<A
     }
   };
   try {
-    const pictures = reader(module);
-    for (let i = 0; i < count; i++) {
-      load(renderer, template, pictures)(seven(file));
-    }
+    run();
   } finally {
     WebAssembly.Instance = Instance;
   }
   const all = made.reduce((sum, memory) => sum + memory.buffer.byteLength, 0) / 2 ** 20;
   report(
-    made.length > count && all > 0 && all <= most,
+    made.length >= count && all > 0 && all <= most,
     `${label}: ${all} MiB from ${made.length} instances`,
   );
 };
+const memoryOf = (label: string, most: number, count: number, file: Uint8Array<ArrayBuffer>) => {
+  measure(label, most, count + 1, () => {
+    const pictures = reader(module);
+    for (let i = 0; i < count; i++) {
+      load(renderer, template, pictures)(seven(file));
+    }
+  });
+};
+// A different translucent picture in every block exhausts the scan budget. Repeated draws
+// must still encode every pixel without accumulating a cache across cards.
+const noise = Uint8Array.from({ length: bandPixels.length }, (_, i) =>
+  i % 4 === 3 ? 192 : random(256),
+);
+const expected = Buffer.from(render({ strip: bandPixels, box: noise }));
+measure("Repeated bands with a noisy upper picture", 11, 1, () => {
+  const fresh = load(renderer, repeated, raw);
+  for (let i = 0; i < 3; i++) {
+    report(expected.equals(fresh({ strip: stripes, box: noise })), `Noisy bands draw ${i + 1}`);
+  }
+});
 const [huge, usual] = [
   Uint8Array.from(await plain(2000, 2500).png().toBuffer()),
   Uint8Array.from(await plain(1280, 1260).png().toBuffer()),

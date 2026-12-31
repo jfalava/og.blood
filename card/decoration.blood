@@ -1,16 +1,27 @@
 namespace og.card
 
 /// A tag followed by little-endian doubles. Unlike RGBA, a drawing always has an odd length.
-priv fn decorate(field: [u8], w: u64, h: u64) -> Vec<u8> {
+priv fn decorate(mut ink: og.Ink, field: [u8], frame: Frame, left: i64, top: i64) {
+    let (w, h) = (frame.width, frame.height)
     let a: Vec<f64> = []
     for i in 0..field.len() / 8 { a.push(std.f64.from_bits(std.bytes.load_u64_le(field, 1 + i * 8))) }
+    // One RGBA period and its three float planes fit in the original buffer budget at four repeats.
+    // Rounded corners break the repetition, so they still need the full picture.
+    if field[0] == 2 && frame.radius == 0.0 && a[0].to_u64() <= h / 4 {
+        let period = a[0].to_u64()
+        let tile = Vec.filled<u8>(w * period * 4, 0)
+        bands(mut tile, w, period, a)
+        let count = (a.len() - 3) / 3
+        ink.add_tile(tile, w, h, left, top, if w % count == 0 { w / count } else { 0 })
+        return
+    }
     let out = Vec.filled<u8>(w * h * 4, 0)
     match field[0] {
         1 => rectangle(mut out, w, h, a)
         2 => bands(mut out, w, h, a)
         _ => discs(mut out, w, h, a)
     }
-    out
+    ink.add_picture(move out, w, h, left, top, frame.radius)
 }
 
 priv fn coverage(x: f64) -> f64 { std.num.clamp(x, 0.0, 1.0) }
@@ -20,6 +31,16 @@ priv fn passed(distance: f64, blur: f64) -> f64 { 1.0 / (1.0 + std.f64.exp(-1.70
 
 priv fn interval(at: f64, half: f64, blur: f64) -> f64 { passed(at + half, blur) - passed(at - half, blur) }
 
+/// Double the painted prefix until the span is full, including a partial last repeat.
+priv fn repeat_pixels(mut out: [u8], start: u64, painted: u64, span: u64) {
+    let n = painted
+    while n < span {
+        let size = std.num.min(n, span - n)
+        std.slice.copy_within<u8>(mut out, (start + n) * 4, start * 4, size * 4)
+        n += size
+    }
+}
+
 priv fn rectangle(mut out: [u8], w: u64, h: u64, a: [f64]) {
     let (hw, hh, r) = (a[2] / 2.0, a[3] / 2.0, a[4])
     let (cx, cy) = (a[0] + hw, a[1] + hh)
@@ -27,25 +48,69 @@ priv fn rectangle(mut out: [u8], w: u64, h: u64, a: [f64]) {
     let (strength, offset_x, offset_y, blur) = (a[9], a[10], a[11], a[12])
     let shadow = Vec.filled<f64>(w, 0.0)
     let edge = Vec.filled<f64>(w, 0.0)
+    let solid = color[0].to_u32() | (color[1].to_u32() << 8) | (color[2].to_u32() << 16) | 0xff00_0000u32
+    let left = w
+    let right: u64 = 0
+    let (inside, past_inside) = (w, 0u64)
+    let (plateau, past_plateau) = (w, 0u64)
+    let (low, high) = (1.0f64, 0.0f64)
     for x in 0..w {
         let dx = x.to_f64() + 0.5 - cx
         edge[x] = std.f64.abs(dx) - (hw - r)
         if strength > 0.0 { shadow[x] = strength * interval(dx - offset_x, hw, blur) }
+        if edge[x] <= std.f64.min(0.0, r - 0.5) {
+            inside = std.num.min(inside, x)
+            past_inside = x + 1
+        }
+        // Four blur widths only select a candidate. Both extrema must round to the same byte below.
+        if std.f64.abs(dx - offset_x) < hw - 4.0 * blur && shadow[x] * 255.0 >= 0.5 && (plateau == w || x == past_plateau) {
+            plateau = std.num.min(plateau, x)
+            past_plateau = x + 1
+            low = std.f64.min(low, shadow[x])
+            high = std.f64.max(high, shadow[x])
+        }
+        // Outside the shape, even the strongest row can't make a smaller shadow visible.
+        if edge[x] < r + 0.5 || shadow[x] * 255.0 >= 0.5 {
+            left = std.num.min(left, x)
+            right = x + 1
+        }
     }
     for y in 0..h {
         let dy = y.to_f64() + 0.5 - cy
         let row = if strength > 0.0 { interval(dy - offset_y, hh, blur) } else { 0.0 }
         let ay = std.f64.abs(dy) - (hh - r)
-        for x in 0..w {
+        if ay >= r + 0.5 && row * 255.0 < 0.5 { continue }
+        let (first, last, value) = (w, 0u64, solid)
+        if opacity == 1.0 && ay <= r - 0.5 {
+            first = inside
+            last = past_inside
+        } else if ay >= r + 0.5 && plateau < w {
+            let alpha = (255.0 * (high * row) + 0.5).to_u32()
+            if (255.0 * (low * row) + 0.5).to_u32() == alpha {
+                first = plateau
+                last = past_plateau
+                value = alpha << 24
+            }
+        }
+        let x = left
+        while x < right {
             let ax = edge[x]
             let at = (y * w + x) * 4
+            if x == first {
+                std.bytes.store_u32_le_slice(mut out, at, value)
+                repeat_pixels(mut out, y * w + first, 1, last - first)
+                x = last
+                continue
+            }
+            let shade = shadow[x] * row
+            x += 1
             if ax >= r + 0.5 || ay >= r + 0.5 {
-                out[at + 3] = (255.0 * (shadow[x] * row) + 0.5).to_u8()
+                out[at + 3] = (255.0 * shade + 0.5).to_u8()
                 continue
             }
             let d = if ax > 0.0 && ay > 0.0 { std.f64.sqrt(ax * ax + ay * ay) } else { std.f64.max(ax, ay) }
             let fill = opacity * coverage(0.5 - (d - r))
-            let alpha = fill + shadow[x] * row * (1.0 - fill)
+            let alpha = fill + shade * (1.0 - fill)
             if fill > 0.0 {
                 for c in 0..3 { out[at + c] = (color[c] * fill / alpha + 0.5).to_u8() }
             }
@@ -59,9 +124,17 @@ priv fn bands(mut out: [u8], w: u64, h: u64, a: [f64]) {
     let count = (a.len() - 3) / 3
     let width = w.to_f64() / count.to_f64()
     let step = period.to_f64()
+    // Fractional band boundaries change the phase of the dots.
+    let band = if w % count == 0 { w / count } else { 0 }
     for y in 0..std.num.min(period, h) {
         let dy = y.to_f64() + 0.5 - step / 2.0
-        for x in 0..w {
+        let x: u64 = 0
+        while x < w {
+            if band > period && x % band == period {
+                repeat_pixels(mut out, y * w + x - period, period, band)
+                x += band - period
+                continue
+            }
             let i = std.num.min((x.to_f64() / width).to_u64(), count - 1)
             let local = x.to_f64() + 0.5 - i.to_f64() * width
             let dx = local - std.f64.floor(local / step) * step - step / 2.0
@@ -72,14 +145,10 @@ priv fn bands(mut out: [u8], w: u64, h: u64, a: [f64]) {
                 out[at + c] = (channel + (255.0 - channel) * mix + 0.5).to_u8()
             }
             out[at + 3] = 255
+            x += 1
         }
     }
-    let n = period * w * 4
-    while n < out.len() {
-        let size = std.num.min(n, out.len() - n)
-        std.slice.copy_within<u8>(mut out, n, 0, size)
-        n += size
-    }
+    repeat_pixels(mut out, 0, period * w, w * h)
 }
 
 priv fn discs(mut out: [u8], w: u64, h: u64, a: [f64]) {

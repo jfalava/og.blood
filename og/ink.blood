@@ -26,13 +26,16 @@ pub struct Ink {
     priv sums: Vec<f32> = []
 }
 
-/// A picture on the card, as RGBA. `left` and `top` are its corner, in px.
+/// A picture on the card, as RGBA or one repeating tile of opaque YCbCr. `left` and `top` are its corner, in px.
 priv struct Shown {
     left: i64
     top: i64
     wide: i64
     tall: i64
-    pixels: Vec<u8>
+    pixels: Vec<u8> = []
+    tile: Vec<f32> = []
+    period: u64 = 0
+    band: u64 = 0
 }
 
 priv const PICTURE: u32 = 0x8000_0000
@@ -58,10 +61,28 @@ pub fn Ink.add_color(mut ink: Ink, rgb: [f32; 3]) {
 /// Puts a picture with rounded corners on the card.
 pub fn Ink.add_picture(mut ink: Ink, move pixels: Vec<u8>, wide: u64, tall: u64, left: i64, top: i64, radius: f64) {
     round_corners(mut pixels, wide, tall, radius)
-    let shown = Shown { left, top, wide: wide.to_i64(), tall: tall.to_i64(), pixels: move pixels }
+    ink.show(Shown { left, top, wide: wide.to_i64(), tall: tall.to_i64(), pixels: move pixels })
+}
+
+/// Convert an opaque strip just once, in the component order the JPEG writer reads.
+pub fn Ink.add_tile(mut ink: Ink, pixels: [u8], wide: u64, tall: u64, left: i64, top: i64, band: u64) {
+    let n = pixels.len() / 4
+    let tile = Vec.filled<f32>(3 * n, 0.0)
+    for i in 0..n {
+        let c = to_ycc([pixels[i * 4].to_f32(), pixels[i * 4 + 1].to_f32(), pixels[i * 4 + 2].to_f32()])
+        tile[i] = c[0] - 128.0f32
+        tile[n + i] = c[1]
+        tile[n * 2 + i] = c[2]
+    }
+    ink.show(Shown { left, top, wide: wide.to_i64(), tall: tall.to_i64(), tile: move tile, period: n / wide, band })
+}
+
+priv fn Ink.show(mut ink: Ink, move shown: Shown) {
+    let (left, top) = (shown.left, shown.top)
     for by in std.num.max(top, 0) / 8..std.num.min((std.num.max(top + shown.tall, 0) + 7) / 8, ink.tall.to_i64()) {
         for bx in std.num.max(left, 0) / 8..std.num.min((std.num.max(left + shown.wide, 0) + 7) / 8, ink.wide.to_i64()) {
-            if shown.shows_in(bx * 8, by * 8) { ink.marks[by.to_u64() * ink.wide + bx.to_u64()] |= PICTURE }
+            let i = by.to_u64() * ink.wide + bx.to_u64()
+            if ink.marks[i] & PICTURE == 0 && (shown.period > 0 || shown.shows_in(bx * 8, by * 8)) { ink.marks[i] |= PICTURE }
         }
     }
     ink.pictures.push(move shown)
