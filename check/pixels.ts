@@ -6,13 +6,14 @@
 import { readFileSync } from "node:fs";
 import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
+import { bake } from "../wasm/bake.mts";
 import type { Mesh, Side, Template } from "../wasm/bake.mts";
 import { nth } from "../wasm/draw.mts";
 import { loadTemplate } from "../wasm/node-pictures.mts";
 import { reader } from "../wasm/picture.mts";
 import { outliner } from "./outlines.ts";
 import type { Segment } from "./outlines.ts";
-import { templates } from "./templates.ts";
+import { fonts, templates } from "./templates.ts";
 import type { Card } from "./templates.ts";
 
 const { read } = reader(
@@ -256,6 +257,42 @@ const drift = (pixels: Uint8Array, wanted: Float64Array, width: number, height: 
   }
   return most;
 };
+
+// The left stems of both Hs cover the same full 8 by 8 block. Opacity belongs to the text, not each glyph or each color.
+const half = { font: "bold", size: 128, top: 0, color: "#000000", opacity: 0.5, spacing: -0.75 };
+const faint = Array.from({ length: 100 }, (_, i) => `faint${i}`);
+const letters = loadTemplate(
+  bake({
+    width: 160,
+    height: 192,
+    art: new Uint8Array(160 * 192 * 4).fill(255),
+    fonts: { bold: fonts.bold },
+    texts: {
+      a: half,
+      invisible: { ...half, color: "#ffffff", opacity: 0 },
+      b: half,
+      ...Object.fromEntries(faint.map((name) => [name, { ...half, opacity: 0.01 }])),
+    },
+  }),
+);
+for (const [card, expected] of [
+  [{ a: "H" }, 128],
+  [{ a: "HH" }, 128],
+  [{ a: "H", b: "H" }, 64],
+  [{ a: "H", invisible: "H", b: "H" }, 64],
+  [Object.fromEntries(faint.map((name) => [name, "H"])), Math.round(255 * 0.99 ** faint.length)],
+] satisfies [Card, number][]) {
+  const stem = await sharp(letters(card))
+    .extract({ left: 16, top: 64, width: 8, height: 8 })
+    .greyscale()
+    .raw()
+    .toBuffer();
+  if (stem.some((shade) => Math.abs(shade - expected) > 1)) {
+    throw new Error(
+      `${JSON.stringify(card)}: expected ${expected}, got ${Math.min(...stem)} to ${Math.max(...stem)}`,
+    );
+  }
+}
 
 let failed = 0;
 for (const { name, template, cards } of templates) {

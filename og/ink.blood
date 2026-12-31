@@ -13,8 +13,10 @@ pub struct Ink {
     priv pictures: Vec<Shown> = []
     /// For each color and block, which of the `cells` it has.
     priv places: Vec<u32> = []
-    /// 64 pixels each, from 0 to 255.
-    priv cells: Vec<u8> = []
+    /// 64 alpha values each. Keep fractional coverage across repeated layers of the same color.
+    priv cells: Vec<f32> = []
+    /// Each block's index plus one in the current text's mask, or zero if untouched.
+    priv indices: Vec<u32>
     /// Room to draw a glyph in. All zeros in between.
     priv sums: Vec<f32> = []
 }
@@ -30,7 +32,9 @@ priv struct Shown {
 
 priv const PICTURE: u32 = 0x8000_0000
 
-pub fn Ink.new(wide: u64, tall: u64) -> Ink { Ink { wide, tall, marks: Vec.filled<u32>(wide * tall, 0) } }
+pub fn Ink.new(wide: u64, tall: u64) -> Ink {
+    Ink { wide, tall, marks: Vec.filled<u32>(wide * tall, 0), indices: Vec.filled<u32>(wide * tall, 0) }
+}
 
 /// Adds a color, which goes over those before it, unless it is the last one again. There can be up to 31.
 pub fn Ink.add_color(mut ink: Ink, rgb: [f32; 3]) {
@@ -81,13 +85,30 @@ priv fn round_corners(mut pixels: [u8], wide: u64, tall: u64, radius: f64) {
     }
 }
 
-/// Draws glyphs in the color that was added last, as strong as `opacity`, which goes up to 1.
+priv struct Mask {
+    block: u64
+    pixels: [u8; 64] = [0; 64]
+}
+
+/// Combine the glyphs before applying opacity. Consecutive texts of the same color share a cell, but each covers only
+/// the fraction left uncovered by the others.
 pub fn Ink.draw(mut ink: Ink, fonts: [Font], placed: [Placed], opacity: f32) {
-    for p in placed { draw_glyph(mut ink, fonts[p.face.to_u64()], p, opacity * 255.0) }
+    if opacity == 0.0 { return }
+    let masks: Vec<Mask> = []
+    for p in placed { draw_glyph(mut ink, mut masks, fonts[p.face.to_u64()], p) }
+    for mask in masks {
+        ink.indices[mask.block] = 0
+        let cell = cell_at(mut ink, mask.block)
+        for i in 0..64 {
+            let under = ink.cells[cell + i]
+            let alpha = mask.pixels[i].to_f32() * (opacity / 255.0f32)
+            ink.cells[cell + i] = under + (1.0f32 - under) * alpha
+        }
+    }
 }
 
 @overflow(wrap)
-priv fn draw_glyph(mut ink: Ink, font: Font, p: Placed, strength: f32) {
+priv fn draw_glyph(mut ink: Ink, mut masks: Vec<Mask>, font: Font, p: Placed) {
     let outline = font.outline(p.glyph)
     if outline.len() == 0 { return }
     let scale = p.size / font.units.to_f32()
@@ -148,17 +169,24 @@ priv fn draw_glyph(mut ink: Ink, font: Font, p: Placed, strength: f32) {
             let bx = left + b.to_i32()
             let below_at = at + below * stride
             let flat = is_flat(ink.sums, at) && (!split || is_flat(ink.sums, below_at))
-            if flat && covered(sum, other) * strength < 0.5 { continue }
+            if flat && covered(sum, other) * 255.0f32 < 0.5 { continue }
             if y < 0 || bx < 0 || y >= (ink.tall * 8).to_i32() || bx >= ink.wide.to_i32() {
                 for i in 0..8 { sum += ink.sums[at + i] }
                 if split { for i in 0..8 { other += ink.sums[below_at + i] } }
             } else {
-                let cell = cell_at(mut ink, (y >> 3).to_u64() * ink.wide + bx.to_u64()) + (y & 7).to_u64() * 8
+                let block = (y >> 3).to_u64() * ink.wide + bx.to_u64()
+                if ink.indices[block] == 0 {
+                    masks.push(Mask { block })
+                    ink.indices[block] = masks.len().to_u32()
+                }
+                let index = ink.indices[block].to_u64() - 1
+                let row_at = (y & 7).to_u64() * 8
                 for i in 0..8 {
                     sum += ink.sums[at + i]
                     if split { other += ink.sums[below_at + i] }
-                    let cover = (covered(sum, other) * strength + 0.5).to_u32()
-                    ink.cells[cell + i] = std.num.min(ink.cells[cell + i].to_u32() + cover, 255).to_u8()
+                    let cover = (covered(sum, other) * 255.0f32 + 0.5).to_u32()
+                    let prior = masks[index].pixels[row_at + i].to_u32()
+                    masks[index].pixels[row_at + i] = std.num.min(prior + cover, 255).to_u8()
                 }
             }
             clear(mut ink.sums, at)
@@ -198,7 +226,7 @@ priv fn cell_at(mut ink: Ink, block: u64) -> u64 {
     if ink.marks[block] & bit == 0 {
         ink.marks[block] |= bit
         ink.places[place] = (ink.cells.len() / 64).to_u32()
-        for _ in 0..64 { ink.cells.push(0) }
+        for _ in 0..64 { ink.cells.push(0.0) }
     }
     ink.places[place].to_u64() * 64
 }

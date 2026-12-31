@@ -339,7 +339,7 @@ priv fn Art.finish(art: Art, mut pixels: [f32; 64], ink: Ink, block: u64, q: u64
         let from = ink.places[c * ink.wide * ink.tall + block].to_u64() * 64
         let cell = ink.cells[from..from + 64]
         let color = if q == 0 { ink.colors[c][0] - 128.0f32 } else { ink.colors[c][q] }
-        for i in 0..64 { pixels[i] += (color - pixels[i]) * (cell[i].to_f32() / 255.0f32) }
+        for i in 0..64 { pixels[i] += (color - pixels[i]) * cell[i] }
     }
 }
 
