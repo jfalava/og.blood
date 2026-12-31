@@ -313,6 +313,84 @@ for (const [card, expected] of [
   }
 }
 
+// Overlapping contours can make a pixel's area round to full while nonzero winding still leaves part of it out.
+const overlapStyle = { font: "bold", size: 48, left: 0, top: -6, color: "#000000", opacity: 0.5 };
+const overlap = loadTemplate(
+  bake({
+    width: 49,
+    height: 49,
+    art: new Uint8Array(49 * 49 * 4).fill(255),
+    fonts: { bold: fonts.bold },
+    texts: {
+      bottom: overlapStyle,
+      middle: { ...overlapStyle, color: "#ff0000", opacity: 1 },
+      top: overlapStyle,
+    },
+  }),
+);
+{
+  const { data, info } = await sharp(overlap({ bottom: "A", middle: "Å", top: "A" }, ""))
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const got = [0, 1, 2].map((q) => nth(data, (10 * info.width + 15) * 3 + q));
+  const wanted = [190, 109, 106];
+  if (got.some((value, q) => Math.abs(value - nth(wanted, q)) > 1)) {
+    throw new Error(`Overlapping A/Å/A at (15,10): expected ${wanted.join()}, got ${got.join()}`);
+  }
+}
+
+// Many small layers on a tall card must not keep row tables for the whole canvas in each layer.
+{
+  const width = 9;
+  const height = 65_535;
+  const names = Array.from({ length: 512 }, (_, i) => `layer${i}`);
+  const tallFile = bake({
+    width,
+    height,
+    art: new Uint8Array(width * height * 4).fill(255),
+    fonts: { bold: fonts.bold },
+    texts: Object.fromEntries(
+      names.map((name, i) => [
+        name,
+        {
+          font: "bold",
+          size: 12,
+          left: i < 2 ? 0 : (i % 13) / 16,
+          top: i < 2 ? 0 : (i * (height - 20)) / 512,
+          color: "#000000",
+          opacity: 0.45,
+        },
+      ]),
+    ),
+  });
+  const Instance = WebAssembly.Instance;
+  const made: WebAssembly.Memory[] = [];
+  WebAssembly.Instance = class extends Instance {
+    constructor(source: WebAssembly.Module, imports?: WebAssembly.Imports) {
+      super(source, imports);
+      const { memory } = this.exports;
+      if (!memory || !("buffer" in memory)) {
+        throw new Error("Missing WASM memory");
+      }
+      made.push(memory);
+    }
+  };
+  try {
+    const tall = loadTemplate(tallFile);
+    const card = Object.fromEntries(names.map((name) => [name, "O"]));
+    for (let i = 0; i < 3; i++) {
+      tall(card, "");
+    }
+  } finally {
+    WebAssembly.Instance = Instance;
+  }
+  const most = Math.max(...made.map((memory) => memory.buffer.byteLength)) / 2 ** 20;
+  if (made.length === 0 || most > 16) {
+    throw new Error(`Tall sparse card kept ${most.toFixed(2)} MiB of WASM memory`);
+  }
+}
+
 let failed = 0;
 for (const { name, template, cards } of templates) {
   const { width, height } = template;
