@@ -110,7 +110,12 @@ pub fn Ink.draw(mut ink: Ink, fonts: [Font], placed: [Placed], opacity: f32) {
     let masks: Vec<Mask> = []
     let layer = Layer { color: ink.colors.len() - 1, opacity }
     for p in placed { draw_glyph(mut ink, mut masks, mut layer, fonts[p.face.to_u64()], p) }
-    ink.layers.push(move layer)
+    // Identical paths cover exactly the same samples. Resolve their combined opacity in one pass.
+    let n = ink.layers.len()
+    if n > 0 && ink.layers[n - 1].color == layer.color && ink.layers[n - 1].edges.eq(layer.edges) {
+        let prior = ink.layers[n - 1].opacity
+        ink.layers[n - 1].opacity = prior + (1.0f32 - prior) * opacity
+    } else { ink.layers.push(move layer) }
     for mask in masks {
         ink.indices[mask.block] = 0
         let cell = cell_at(mut ink, mask.block)

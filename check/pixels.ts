@@ -259,17 +259,26 @@ const drift = (pixels: Uint8Array, wanted: Float64Array, width: number, height: 
 };
 
 // The left stems of both Hs cover the same full 8 by 8 block. Opacity belongs to the text, not each glyph or each color.
-const half = { font: "bold", size: 128, top: 0, color: "#000000", opacity: 0.5, spacing: -0.75 };
+const half = {
+  font: "bold",
+  size: 128,
+  left: -16,
+  top: -64,
+  color: "#000000",
+  opacity: 0.5,
+  spacing: -0.75,
+};
 const faint = Array.from({ length: 100 }, (_, i) => `faint${i}`);
 const letters = loadTemplate(
   bake({
-    width: 160,
-    height: 192,
-    art: new Uint8Array(160 * 192 * 4).fill(255),
+    width: 32,
+    height: 24,
+    art: new Uint8Array(32 * 24 * 4).fill(255),
     fonts: { bold: fonts.bold },
     texts: {
       a: half,
       invisible: { ...half, color: "#ffffff", opacity: 0 },
+      white: { ...half, color: "#ffffff" },
       b: half,
       ...Object.fromEntries(faint.map((name) => [name, { ...half, opacity: 0.01 }])),
     },
@@ -280,12 +289,14 @@ for (const [card, expected] of [
   [{ a: "HH" }, 128],
   [{ a: "H", b: "H" }, 64],
   [{ a: "H", invisible: "H", b: "H" }, 64],
+  [{ a: "H", white: "H" }, 191],
+  [{ white: "H", b: "H" }, 128],
   [Object.fromEntries(faint.map((name) => [name, "H"])), Math.round(255 * 0.99 ** faint.length)],
 ] satisfies [Card, number][]) {
   const image = sharp(letters(card)).greyscale();
   const stem = await image
     .clone()
-    .extract({ left: 16, top: 64, width: 8, height: 8 })
+    .extract({ left: 0, top: 0, width: 8, height: 8 })
     .raw()
     .toBuffer();
   if (stem.some((shade) => Math.abs(shade - expected) > 1)) {
@@ -293,8 +304,8 @@ for (const [card, expected] of [
       `${JSON.stringify(card)}: expected ${expected}, got ${Math.min(...stem)} to ${Math.max(...stem)}`,
     );
   }
-  // The crossbars start at y=81 + 7/16. Only 9/16 of that row receives the composited ink.
-  const bar = await image.extract({ left: 40, top: 80, width: 8, height: 8 }).raw().toBuffer();
+  // The crossbars start at y=17 + 7/16. Only 9/16 of that row receives the composited ink.
+  const bar = await image.extract({ left: 24, top: 16, width: 8, height: 8 }).raw().toBuffer();
   const wanted = 255 + (expected - 255) * ((6 + 9 / 16) / 8);
   const mean = bar.reduce((sum, shade) => sum + shade, 0) / bar.length;
   if (Math.abs(mean - wanted) > 1) {
