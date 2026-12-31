@@ -6,8 +6,7 @@ import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
 import type { Sharp } from "sharp";
 import { bake } from "../wasm/bake.mts";
-import { nth } from "../wasm/draw.mts";
-import { loadTemplate } from "../wasm/node-pictures.mts";
+import { load, nth } from "../wasm/draw.mts";
 import { reader } from "../wasm/picture.mts";
 import type { Size } from "../wasm/picture.mts";
 import { fonts } from "./templates.ts";
@@ -327,14 +326,23 @@ for (const [label, file] of [
     [109, 149],
   ] satisfies [number, number][]) {
     const cells = averages(pixels, columns, rows);
+    const actual = read("cells", file, { width: wide, height: tall, whole: 0, rows });
+    const first: number[] = [];
+    let uniform = true;
     const [average, most] = compare(
-      read("cells", file, { width: wide, height: tall, whole: 0, rows }),
+      actual,
       Uint8Array.from({ length: wide * tall * 4 }, (_, i) => {
         const [x, y] = [(i >> 2) % wide, Math.floor((i >> 2) / wide)];
         const row = Math.floor(((y + 0.5) * rows) / tall);
-        return nth(cells, (row * columns + Math.floor(((x + 0.5) * columns) / wide)) * 4 + (i & 3));
+        const column = Math.floor(((x + 0.5) * columns) / wide);
+        const at = (row * columns + column) * 4 + (i & 3);
+        const value = nth(actual, i);
+        first[at] ??= value;
+        uniform &&= first[at] === value;
+        return nth(cells, at);
       }),
     );
+    report(uniform, `Identical RGBA within each cell of ${label} at ${rows} rows`);
     report(
       most <= 1.5,
       `${rows} rows of ${columns} cells of ${label}: ${average.toFixed(2)} of 255 off on average, ${most.toFixed(1)} at most`,
@@ -358,7 +366,14 @@ const outcome = (file: Uint8Array, [width, height]: readonly [number, number] = 
 const plain = (width: number, height: number) =>
   sharp({ create: { width, height, channels: 3, background: "#123" } });
 const text = (value: string) => new TextEncoder().encode(value);
+// Uncompressed 2×2 BGR. Without the TGA 2.0 footer, image.inspect itself would refuse it.
+const tga = Buffer.concat([
+  Buffer.from([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 24, 0]),
+  Buffer.alloc(2 * 2 * 3 + 8),
+  text("TRUEVISION-XFILE.\0"),
+]);
 const strange: [label: string, file: Uint8Array, wanted: RegExp][] = [
+  ["a TGA file", tga, /avatar isn't a PNG/u],
   ["an HTML page", text("<!doctype html><title>Not found</title>"), /avatar isn't a PNG/u],
   ["one byte", text("x"), /avatar isn't a PNG/u],
   ["an SVG file", text('<svg xmlns="http://www.w3.org/2000/svg"/>'), /avatar isn't a PNG/u],
@@ -447,15 +462,7 @@ for (const [label, file] of Object.entries(small)) {
     ).join(", ")}`,
   );
 }
-// What isn't used any more is only collected after a card, and a Worker has 128 MB, so all the memory that is ever made counts here: for a
-// card of seven large pictures, and for six templates with a card each.
-const made: WebAssembly.Instance[] = [];
-WebAssembly.Instance = class extends WebAssembly.Instance {
-  constructor(source: WebAssembly.Module, imports?: WebAssembly.Imports) {
-    super(source, imports);
-    made.push(this);
-  }
-};
+const renderer = new WebAssembly.Module(readFileSync(new URL("../wasm/og.wasm", import.meta.url)));
 const place = (i: number) => ({ left: i * 171, top: 0, width: 171, height: 300 });
 const template = bake({
   width: 1200,
@@ -467,31 +474,41 @@ const template = bake({
 });
 const seven = (file: Uint8Array<ArrayBuffer>) =>
   Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`p${i}`, file]));
-const memoryOf = (label: string, most: number, work: () => void) => {
-  made.length = 0;
-  work();
-  const all =
-    made.reduce((sum, { exports: { memory } }) => {
-      return sum + (memory && "buffer" in memory ? memory.buffer.byteLength : 0);
-    }, 0) /
-    2 ** 20;
-  report(all <= most, `${label}: ${all.toFixed(0)} MiB of memory`);
+// Count all WASM memory allocated before collection. Start each case cold, sharing one reader across its templates.
+const memoryOf = (label: string, most: number, count: number, file: Uint8Array<ArrayBuffer>) => {
+  const Instance = WebAssembly.Instance;
+  const made: WebAssembly.Memory[] = [];
+  WebAssembly.Instance = class extends Instance {
+    constructor(source: WebAssembly.Module, imports?: WebAssembly.Imports) {
+      super(source, imports);
+      const { memory } = this.exports;
+      if (!memory || !("buffer" in memory)) {
+        throw new Error("Missing WASM memory");
+      }
+      made.push(memory);
+    }
+  };
+  try {
+    const pictures = reader(module);
+    for (let i = 0; i < count; i++) {
+      load(renderer, template, pictures)(seven(file));
+    }
+  } finally {
+    WebAssembly.Instance = Instance;
+  }
+  const all = made.reduce((sum, memory) => sum + memory.buffer.byteLength, 0) / 2 ** 20;
+  report(
+    made.length > count && all > 0 && all <= most,
+    `${label}: ${all} MiB from ${made.length} instances`,
+  );
 };
 const [huge, usual] = [
   Uint8Array.from(await plain(2000, 2500).png().toBuffer()),
   Uint8Array.from(await plain(1280, 1260).png().toBuffer()),
 ];
-memoryOf("Seven pictures of 5 megapixels", 64, () => {
-  loadTemplate(template)(seven(huge));
-});
-memoryOf("Six templates with pictures of 1.6 megapixels", 64, () => {
-  for (let i = 0; i < 6; i++) {
-    loadTemplate(template)(seven(usual));
-  }
-});
-memoryOf("Seven JPEG pictures of 67 megapixels", 32, () => {
-  loadTemplate(template)(seven(Uint8Array.from(nth(jpegs, 0)[1])));
-});
+memoryOf("Seven pictures of 5 megapixels", 64, 1, huge);
+memoryOf("Six templates with pictures of 1.6 megapixels", 64, 6, usual);
+memoryOf("Seven JPEG pictures of 67 megapixels", 32, 1, Uint8Array.from(nth(jpegs, 0)[1]));
 if (failed) {
   process.exit(1);
 }
