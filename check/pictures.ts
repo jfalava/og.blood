@@ -240,7 +240,7 @@ const mirrored = (at: number, size: number) => {
   const turn = ((at % (size * 2)) + size * 2) % (size * 2);
   return Math.min(turn, size * 2 - 1 - turn);
 };
-const slowBlur = (pixels: Uint8Array, blur: number) => {
+const slowBlur = (pixels: Uint8Array, blur: number, width: number, height: number) => {
   // Colors count as much as they cover.
   let values = Array.from(pixels, (value, i) =>
     i % 4 === 3 ? value : (value * nth(pixels, i | 3)) / 255,
@@ -255,11 +255,11 @@ const slowBlur = (pixels: Uint8Array, blur: number) => {
     [0, 1],
   ] satisfies [number, number][]) {
     values = values.map((_, i) => {
-      const [x, y] = [(i >> 2) % wide, Math.floor((i >> 2) / wide)];
+      const [x, y] = [(i >> 2) % width, Math.floor((i >> 2) / width)];
       return weights.reduce((all, weight, k) => {
-        const fromX = mirrored(x + (k - reach) * stepX, wide);
-        const fromY = mirrored(y + (k - reach) * stepY, tall);
-        return all + (nth(values, (fromY * wide + fromX) * 4 + (i & 3)) * weight) / sum;
+        const fromX = mirrored(x + (k - reach) * stepX, width);
+        const fromY = mirrored(y + (k - reach) * stepY, height);
+        return all + (nth(values, (fromY * width + fromX) * 4 + (i & 3)) * weight) / sum;
       }, 0);
     });
   }
@@ -274,7 +274,7 @@ for (const [label, file, limit] of [
   for (const blur of [1, 3, 12, 40]) {
     const [average, most] = compare(
       read("blur", file, { width: wide, height: tall, whole: 0, blur }),
-      slowBlur(plainly(file), blur),
+      slowBlur(plainly(file), blur, wide, tall),
     );
     report(
       average <= limit && most <= 6,
@@ -282,6 +282,28 @@ for (const [label, file, limit] of [
     );
   }
 }
+
+// At 200 px the reduced image has two columns but just one row. Every row must match, even at rounding boundaries.
+const pattern = await sharp(
+  Buffer.from(Array.from({ length: 40_000 }, (_, i) => (i * 71 + Math.floor(i / 400) * 67) % 256)),
+  { raw: { width: 100, height: 100, channels: 4 } },
+)
+  .png()
+  .toBuffer();
+const strip = { width: 100, height: 17, whole: 0 };
+const blurred = read("strip", pattern, { ...strip, blur: 200 });
+const [mean, peak] = compare(
+  blurred,
+  slowBlur(read("strip", pattern, strip), 200, strip.width, strip.height),
+);
+report(
+  mean <= 0.5 && peak <= 1,
+  `Single-row blur: ${mean.toFixed(2)} off on average, ${peak} at most`,
+);
+report(
+  blurred.every((value, i) => value === blurred[i % (strip.width * 4)]),
+  "Identical rows after single-row blur",
+);
 
 // Cells, next to plain averages of the pixels that they cover. sharp's sizes don't do for this, as its filter sharpens like Blood's.
 const shows = { left: 47, top: 0, width: 545, height: 400 };
