@@ -364,6 +364,23 @@ priv fn blend_picture(shown: Shown, mut pixels: [f32; 64], x: i64, y: i64, q: u6
     let less: f32 = if q == 0 { 128.0 } else { 0.0 }
     let (first, last) = (std.num.max(x, shown.left), std.num.min(x + 8, shown.left + shown.wide))
     for row in std.num.max(y, shown.top)..std.num.min(y + 8, shown.top + shown.tall) {
+        // Two loads cover a full row. At a picture's edges, only read the columns it covers.
+        if last - first == 8 {
+            let mask = std.simd.u32x4.splat(255)
+            for j in 0..2 {
+                let at = (((row - shown.top) * shown.wide + x - shown.left) * 4).to_u64() + j * 16
+                let i = ((row - y) * 8).to_u64() + j * 4
+                let rgba = std.simd.u32x4.load(shown.pixels, at)
+                let red = std.simd.u32x4.to_f32(rgba & mask)
+                let green = std.simd.u32x4.to_f32((rgba >> 8) & mask)
+                let blue = std.simd.u32x4.to_f32((rgba >> 16) & mask)
+                let alpha = std.simd.u32x4.to_f32(rgba >> 24) / std.simd.f32x4.splat(255.0)
+                let color = red * std.simd.f32x4.splat(shares[0]) + green * std.simd.f32x4.splat(shares[1]) + blue * std.simd.f32x4.splat(shares[2]) - std.simd.f32x4.splat(less)
+                let old = std.simd.f32x4.load_slice(pixels, i)
+                std.simd.f32x4.store_slice(old + (color - old) * alpha, mut pixels, i)
+            }
+            continue
+        }
         for column in first..last {
             let at = (((row - shown.top) * shown.wide + column - shown.left) * 4).to_u64()
             let i = ((row - y) * 8 + column - x).to_u64()
