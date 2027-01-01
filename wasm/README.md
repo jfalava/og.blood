@@ -1,8 +1,39 @@
 # @jfalava/og
 
-Draws share cards (OpenGraph images) in WebAssembly, as JPEG files. A card of 1200 by 630 pixels takes about 5 ms. It runs on Cloudflare Workers, Node.js and Bun, without native addons.
+Draws share cards (OpenGraph images) as JPEG files in WebAssembly (`og.wasm` is 100 KB after gzip, with no dependencies; the optional `picture.wasm` module is 350 KB after gzip). A card of 1200 by 630 pixels takes about 5 ms. It runs on Cloudflare Workers, Node.js, and Bun, on one thread with no `SharedArrayBuffer` and no native addons. Written in [Blood](https://blood-lang.org), which is pre-alpha, and so is this.
 
-You describe your card once, and `bake` turns that into a template: one file with everything but the texts, and the pictures if every card has its own. The package has no fonts, colors or layout of its own.
+You describe your card once, and `bake` turns that into a template: one file with everything but the texts, and the pictures if every card has its own. The package has no fonts, colors, or layout of its own.
+
+Load the template once and call the returned function for each card. Calls run synchronously. In Cloudflare Workers, call `loadTemplate` at module scope so loading does not count toward request CPU time:
+
+```js
+import { loadTemplate } from "@jfalava/og";
+import template from "./card.bin";
+
+const draw = loadTemplate(template);
+
+export default {
+  fetch: () =>
+    new Response(
+      draw({ title: "What the tide left behind", author: "Ana Ruiz" }, "/stories/tide"),
+      { headers: { "content-type": "image/jpeg" } },
+    ),
+};
+```
+
+In Node.js or Bun, pass what `readFileSync` returns:
+
+```js
+import { loadTemplate } from "@jfalava/og";
+import { readFileSync } from "node:fs";
+
+const draw = loadTemplate(readFileSync("card.bin"));
+const jpeg = draw({ title: "What the tide left behind", author: "Ana Ruiz" }, "/stories/tide");
+```
+
+The second argument is the seed that the mesh depends on, such as the page's address. The same texts, seed, and template always give the same bytes, so cards can be cached for as long as you like. Drawing takes longer for very long texts and large pictures, so limit both if strangers can choose them.
+
+A template only works with the version of this package that made it. The fonts are copied into it, so their licenses apply to it too.
 
 ## Making a template
 
@@ -24,14 +55,22 @@ const template = bake({
   art,
   fonts: { serif: readFileSync("Serif-Bold.ttf"), sans: readFileSync("Sans-Regular.ttf") },
   texts: {
-    title: { font: "serif", size: [104, 72, 48], color: "#12262b", lines: 3, left: 72, top: 60, width: 800 },
+    title: {
+      font: "serif",
+      size: [104, 72, 48],
+      color: "#12262b",
+      lines: 3,
+      left: 72,
+      top: 60,
+      width: 800,
+    },
     author: { font: "sans", size: 28, color: "#3d5357", left: 72, top: { next: "title", gap: 24 } },
   },
 });
 writeFileSync("card.bin", template);
 ```
 
-The art is the card without its texts, as RGBA pixels from any tool. It can have photos, gradients, logos and shapes, but it is the same on every card. For pictures that differ from card to card, see [below](#pictures).
+The art is the card without its texts, as RGBA pixels from any tool. It can have photos, gradients, logos, and shapes, but it is the same on every card. For pictures that differ from card to card, see [below](#pictures).
 
 Each text has a name of your own, and these settings:
 
@@ -60,7 +99,17 @@ A font with all characters has 8 to 15 MB. You can put it in `fonts` like any ot
 const template = bake({
   fonts: { serif: readFileSync("Serif-Bold.ttf") },
   cardFonts: ["eastern"],
-  texts: { title: { font: ["serif", "eastern"], size: [100, 72, 48], color: "#12262b", lines: 3, left: 72, top: 60, width: 800 } },
+  texts: {
+    title: {
+      font: ["serif", "eastern"],
+      size: [100, 72, 48],
+      color: "#12262b",
+      lines: 3,
+      left: 72,
+      top: 60,
+      width: 800,
+    },
+  },
   // ...
 });
 
@@ -72,7 +121,10 @@ Google Fonts makes these files. Without the user agent of a browser, it answers 
 
 ```js
 const subset = async (family, text) => {
-  const query = new URLSearchParams({ family: `${family}:wght@500`, text: [...new Set(text)].join("") });
+  const query = new URLSearchParams({
+    family: `${family}:wght@500`,
+    text: [...new Set(text)].join(""),
+  });
   const css = await (await fetch(`https://fonts.googleapis.com/css2?${query}`)).text();
   return (await fetch(css.match(/url\((.+?)\)/)[1])).arrayBuffer();
 };
@@ -89,7 +141,18 @@ A card can also have a `mesh`: circles of random colors and places behind a stro
 ```js
 bake({
   art: { black: draw("#000"), white: draw("#fff") },
-  mesh: { x: 720, y: 0, width: 480, height: 630, background: "#0b2530", colors: ["#1f6f78", "#c2412d"], circles: 6, radius: [120, 200], opacity: [0.5, 0.4], blur: 48 },
+  mesh: {
+    x: 720,
+    y: 0,
+    width: 480,
+    height: 630,
+    background: "#0b2530",
+    colors: ["#1f6f78", "#c2412d"],
+    circles: 6,
+    radius: [120, 200],
+    opacity: [0.5, 0.4],
+    blur: 48,
+  },
   // ...
 });
 ```
@@ -136,8 +199,19 @@ Instead of a file, pass a `Decoration` from `@jfalava/og/pictures` to draw direc
 
 ```js
 draw({
-  strip: { kind: "bands", colors: ["#166534", "#2563eb"], dots: { period: 22, radius: 3, opacity: 0.28 } },
-  box: { kind: "rect", width: 450, height: 130, radius: 14, color: "#ffffff", shadow: { y: 10, blur: 15, opacity: 0.18 } },
+  strip: {
+    kind: "bands",
+    colors: ["#166534", "#2563eb"],
+    dots: { period: 22, radius: 3, opacity: 0.28 },
+  },
+  box: {
+    kind: "rect",
+    width: 450,
+    height: 130,
+    radius: 14,
+    color: "#ffffff",
+    shadow: { y: 10, blur: 15, opacity: 0.18 },
+  },
   markers: { kind: "discs", discs: [{ x: 5.5, y: 5.5, radius: 5.5, color: "#2563eb" }] },
 });
 ```
@@ -183,23 +257,8 @@ A JPEG file of 6144 by 8192 with 3.4 MB takes 10 to 30 MB while it is read, as o
 
 Several pictures on a card take as much memory as the largest of them. Each template takes about 4 to 7 MB of its own once it has drawn a card, and more with whole Japanese or Chinese fonts.
 
-What reads pictures is about 375 kB after compression. Without this import, it isn't part of your Worker.
+What reads pictures is 350 KB after gzip. Without this import, it isn't part of your Worker.
 
-## Drawing cards
+`LICENSE` is MIT for this package's own code; `NOTICE` carries third-party licenses and notices, including the Unicode Character Database tables under Unicode-3.0.
 
-```js
-import { loadTemplate } from "@jfalava/og";
-import template from "./card.bin";
-
-const draw = loadTemplate(template);
-
-export default {
-  fetch: () => new Response(draw({ title: "What the tide left behind", author: "Ana Ruiz" }, "/stories/tide"), { headers: { "content-type": "image/jpeg" } }),
-};
-```
-
-In Node.js and Bun, pass what `readFileSync` returns. The second argument is the seed that the mesh depends on, such as the page's address.
-
-The same texts, seed and template always give the same bytes, so cards can be cached for as long as you like. Drawing takes longer for very long texts and large pictures, so limit both if strangers can choose them.
-
-A template only works with the version of this package that made it. The fonts are copied into it, so their licenses apply to it too. NOTICE has the licenses of the parts of this package that others wrote.
+The [repository](https://github.com/jfalava/og.blood) has the source, tests, and build steps.
