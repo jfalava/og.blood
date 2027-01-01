@@ -31,7 +31,7 @@ There is never a full picture in memory. What is the same on every card is store
 
 ## Building
 
-This needs Blood 0.0.28, `clang`, `wasm-ld`, Bun 1.5.0 and Node.js 22.18 or later. `.agents/setup` installs all but Node.js on Debian or Ubuntu, then builds.
+This needs Blood 0.0.30, `clang`, `wasm-ld`, Bun 1.5.0 and Node.js 22.18 or later. `.agents/setup` installs all but Node.js on Debian or Ubuntu, then builds.
 
 ```sh
 bun install

@@ -10,7 +10,7 @@ trap 'rm -rf "$new"' EXIT
 
 version=$(sed -n 's/.*toolchain: "\([^"]*\)".*/\1/p' workspace.blood)
 # Of the archive for that version. Change both together.
-sha256=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+sha256=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
 mkdir -p "$HOME/.local/bin"
 # Workflows have it already, from Blood's own action. `local` keeps another version from answering as the pinned one.
 if [[ "$(BLOOD_TOOLCHAIN=local blood --version 2> /dev/null)" != "blood $version "* ]]; then
